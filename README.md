@@ -1,0 +1,10 @@
+# Apex terminal
+- `dist/apex-terminal.html`: the whole terminal in one file. Open it in Chrome on a phone. No server needed.
+- `server.js`: the back end. `node server.js` (Node 22+, nothing to install), then open http://localhost:3000. It keeps scoring and paper trading with the page closed.
+- `public/core.js`: market feed, score and paper trading, shared by both. `node build.js` rebuilds the single file.
+- `npm test` runs the tests.
+
+Settings: `PORT`, `APEX_PIN` (needed to use the buttons from another device), `DATA_FILE` (where paper trades are saved).
+`render.yaml` is for hosting on Render. The free plan has no permanent disk, so paper trades there are lost on a restart.
+
+Paper trading only. No exchange account, no API keys, no orders.

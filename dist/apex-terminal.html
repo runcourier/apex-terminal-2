@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apex Neural order flow terminal</title>
+<style>
+:root{color-scheme:dark;--bg:#090e1a;--card:#0f172a;--deep:#020617;--line:#1e293b;--ink:#f1f5f9;--dim:#94a3b8;--buy:#10b981;--sell:#ef4444;--blue:#3b82f6;--poc:#facc15}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;padding:12px;background:var(--bg);color:var(--ink);font:14px/1.45 "JetBrains Mono",ui-monospace,Menlo,"Roboto Mono",monospace;font-variant-numeric:tabular-nums;overflow-x:clip}
+header,section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:19px;margin:0;letter-spacing:.03em}h1 span{color:#60a5fa}
+h2{font-size:14px;margin:0 0 10px;color:#cbd5e1}
+.dim{color:var(--dim)}.small{font-size:13px}
+button{font:inherit;color:var(--ink);background:#1e293b;border:1px solid #334155;border-radius:8px;min-height:44px;padding:0 12px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
+#tabs{display:flex;flex-wrap:wrap;gap:8px}
+#tabs button{display:grid;line-height:1.25;padding:5px 11px;text-align:start}#tabs small{color:var(--dim);font-size:12px}
+#tabs button[aria-pressed=true]{background:#1d4ed8;border-color:#60a5fa}#tabs button[aria-pressed=true] small{color:#dbeafe}
+.controls{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center}
+#auto[aria-pressed=true]{border-color:var(--buy)}#auto[aria-pressed=false]{border-color:#f59e0b}
+#dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:#f59e0b;margin-inline-end:7px}
+#dot.live{background:var(--buy)}#dot.offline{background:var(--sell)}
+#pinbox{display:none;gap:8px;width:100%}#pinbox.on{display:flex}
+input{font:inherit;font-size:16px;color:var(--ink);background:var(--deep);border:1px solid #334155;border-radius:8px;padding:0 10px;min-height:44px;width:150px}
+main{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:1000px){main{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}}
+.col{display:grid;gap:12px;align-content:start}
+.row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
+#price{font-size:24px;font-weight:700}
+canvas{display:block;width:100%;height:320px;touch-action:pan-y}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--dim);margin:8px 0}
+.key i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-inline-end:5px}
+#ladder{display:grid;gap:2px}
+.lad{display:grid;grid-template-columns:minmax(0,1fr) 86px minmax(0,1fr);gap:4px;font-size:12px;line-height:20px;text-align:center}
+.lad div{position:relative;padding:0 5px;background:var(--deep);white-space:nowrap}.lad div:first-child{text-align:end}.lad div:last-child{text-align:start}
+.lad i{position:absolute;top:0;bottom:0;opacity:.4}.lad div:first-child i{right:0;background:var(--sell)}.lad div:last-child i{left:0;background:var(--buy)}
+.lad span{position:relative}.lad .poc{outline:1px solid var(--poc)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.wall{position:relative;padding:4px 6px;margin-bottom:3px;font-size:13px;background:var(--deep);display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px}
+.wall i{position:absolute;inset:0 auto 0 0;opacity:.28}.wall span{position:relative}
+#total{font-size:26px;font-weight:700}
+.meter{position:relative;height:10px;background:var(--deep);border-radius:5px;margin:8px 0 12px}
+.meter i{position:absolute;top:0;bottom:0;border-radius:3px}.meter::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;background:#64748b}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tile,.item{background:var(--deep);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px}.tile b{display:block;font-size:16px}
+.item{margin-bottom:6px}.up{color:#34d399}.down{color:#f87171}
+.list{max-height:240px;overflow-y:auto;font-size:13px;display:grid;gap:5px;align-content:start}
+.warn{color:#fbbf24}
+footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>APEX NEURAL <span>// order flow</span></h1><div class="small"><span id="dot"></span><span id="status" role="status">Connecting…</span></div></div>
+  <div id="tabs" role="group" aria-label="Coin"></div>
+  <div class="controls"><button id="auto" aria-pressed="true">Paper auto-trade: on</button><button id="reset">Reset paper</button><span id="mode" class="small dim"></span></div>
+  <form id="pinbox"><input id="pin" type="password" placeholder="Server PIN" aria-label="Server PIN" autocomplete="off"><button>Send</button><span id="pinmsg" class="small warn"></span></form>
+</header>
+<main>
+  <div class="col">
+    <section>
+      <div class="row"><h2 id="pair">BTCUSDT</h2><span id="price">–</span></div>
+      <canvas id="chart" role="img" aria-label="One minute candles with cumulative volume delta below. Tap a candle to read it."></canvas>
+      <div class="key"><span><i style="background:var(--poc)"></i>POC <span id="poc">–</span></span><span><i style="background:var(--blue)"></i>CVD, last 60 min</span></div>
+      <div id="read" class="small dim">Tap a candle to see its numbers.</div>
+    </section>
+    <section>
+      <div class="row"><h2>Inside-candle footprint</h2><span id="ladtime" class="small dim"></span></div>
+      <div class="lad dim"><span>Sellers</span><span>Price</span><span>Buyers</span></div>
+      <div id="ladder"></div>
+    </section>
+    <section>
+      <div class="two"><div><h2>Bid walls (support)</h2><div id="bids"></div></div><div><h2>Ask walls (resistance)</h2><div id="asks"></div></div></div>
+      <div id="booknote" class="small dim"></div>
+    </section>
+  </div>
+  <div class="col">
+    <section>
+      <div class="row"><h2>Consensus score</h2><span id="total">–</span></div>
+      <div class="meter"><i id="bar"></i></div>
+      <div class="tiles" id="tiles"></div>
+    </section>
+    <section><h2 id="whead">Large trades ($50k and up)</h2><div id="whales" class="list"></div></section>
+    <section>
+      <div class="row"><h2>Paper positions</h2><span id="bal" class="small dim"></span></div>
+      <div id="pos"></div>
+    </section>
+    <section><h2>Paper trade journal</h2><div id="journal" class="list"></div></section>
+    <section><h2>System log</h2><div id="log" class="list dim"></div></section>
+  </div>
+</main>
+<footer>Prices, candles, footprint, walls and large trades are live Binance public data. The score comes from fixed rules, not an AI model. All trades here are paper trades with pretend money: nothing is sent to an exchange, and none of this is financial advice.</footer>
+<script>
+// Apex engine. The same file runs in the browser (phone, no server) and in Node (server.js).
+// Market data: Binance public feeds, no API key. Trades: paper only. There is no order code here.
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.Apex = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
+  const SOURCES = [
+    { id: 'futures', name: 'Binance Futures', ws: 'wss://fstream.binance.com/market/stream?streams=', rest: 'https://fapi.binance.com/fapi/v1' },
+    { id: 'spot', name: 'Binance Spot', ws: 'wss://data-stream.binance.vision/stream?streams=', rest: 'https://data-api.binance.vision/api/v3' },
+  ];
+  const CFG = {
+    whaleUsd: 50000, keep: 120, show: 60, startBalance: 10000, fee: 0.0005,
+    enter: 35, riskPct: 0.005, maxShare: 0.2, atrMult: 2, minStop: 0.003, reward: 2,
+    cooldownMs: 5 * 60e3, dayLossPct: 0.02, staleMs: 20000, firstDataMs: 10000, depthMs: 10000,
+  };
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const niceStep = (x) => {
+    const p = Math.pow(10, Math.floor(Math.log10(x)));
+    const m = x / p;
+    return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
+  };
+  const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
+
+  class Engine {
+    constructor(saved, onSave) {
+      this.onSave = onSave || (() => {});
+      const s = saved && typeof saved === 'object' ? saved : {};
+      this.paper = {
+        auto: s.auto !== false,
+        balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance,
+        weights: Object.assign({ flow: 1, whale: 1, structure: 1 }, s.weights),
+        positions: s.positions || {},
+        journal: Array.isArray(s.journal) ? s.journal : [],
+        cooldown: s.cooldown || {},
+      };
+      this.source = null;
+      this.status = 'connecting';
+      this.lastMsg = 0;
+      this.logs = [];
+      this.sym = {};
+      for (const x of SYMBOLS) this.sym[x] = this.blank();
+    }
+    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null }; }
+    save() { this.onSave(this.exportState()); }
+    exportState() { return JSON.parse(JSON.stringify(this.paper)); }
+    log(text, kind) {
+      this.logs.unshift({ t: Date.now(), text, kind: kind || 'info' });
+      if (this.logs.length > 40) this.logs.length = 40;
+    }
+    setStatus(st, text) { if (st !== this.status) { this.status = st; if (text) this.log(text, st === 'live' ? 'info' : 'warn'); } }
+
+    // A futures price must never be compared with a spot entry, so a feed change closes what is open.
+    setSource(src) {
+      if (this.source === src.id) return;
+      this.source = src.id;
+      this.sourceName = src.name;
+      for (const x of SYMBOLS) {
+        this.sym[x] = this.blank();
+        const p = this.paper.positions[x];
+        if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
+      }
+    }
+
+    onKlines(symbol, rows) {
+      const s = this.sym[symbol];
+      const m = new Map(s.candles.map((c) => [c.t, c]));
+      for (const r of rows) m.set(r[0], { t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], b: +r[9] });
+      s.candles = [...m.values()].sort((a, b) => a.t - b.t).slice(-CFG.keep);
+    }
+    onKline(symbol, k) {
+      const s = this.sym[symbol];
+      const c = { t: k.t, o: +k.o, h: +k.h, l: +k.l, c: +k.c, v: +k.v, b: +k.V };
+      const n = s.candles.length;
+      if (n && s.candles[n - 1].t === c.t) s.candles[n - 1] = c;
+      else if (!n || s.candles[n - 1].t < c.t) s.candles.push(c);
+      if (s.candles.length > CFG.keep) s.candles.shift();
+    }
+    onTrade(symbol, d) {
+      const s = this.sym[symbol];
+      if (d.a <= s.lastId) return;
+      s.lastId = d.a;
+      const price = +d.p, qty = +d.q, usd = price * qty;
+      if (!(price > 0) || !(qty > 0)) return;
+      s.price = price;
+      s.tradeAt = Date.now();
+      if (!s.step) s.step = niceStep(price * 0.0001);
+      const minute = Math.floor(d.T / 60000) * 60000;
+      let cell = s.cells.get(minute);
+      if (!cell) {
+        cell = new Map();
+        s.cells.set(minute, cell);
+        while (s.cells.size > CFG.keep) s.cells.delete(s.cells.keys().next().value);
+      }
+      const row = Math.floor(price / s.step + 1e-9);
+      const pair = cell.get(row) || [0, 0];
+      pair[d.m ? 0 : 1] += qty; // m = true: buyer was the maker, so a seller hit the bid
+      cell.set(row, pair);
+      if (usd >= CFG.whaleUsd) {
+        s.whales.unshift({ t: d.T, side: d.m ? 'SELL' : 'BUY', price, qty, usd });
+        if (s.whales.length > 300) s.whales.length = 300;
+      }
+      this.checkExit(symbol, price);
+    }
+    onDepth(symbol, bids, asks) {
+      const s = this.sym[symbol];
+      if (!bids.length || !asks.length) return;
+      const mid = (+bids[0][0] + +asks[0][0]) / 2;
+      const step = niceStep(mid * 0.0002);
+      const side = (rows, isBid) => {
+        const m = new Map();
+        let total = 0;
+        for (const [p, q] of rows) {
+          const usd = p * q, k = isBid ? Math.floor(p / step + 1e-9) : Math.ceil(p / step - 1e-9);
+          total += usd;
+          m.set(k, (m.get(k) || 0) + usd);
+        }
+        const walls = [...m].map(([k, usd]) => ({ price: k * step, usd, dist: (k * step - mid) / mid }));
+        return { total, walls: walls.sort((a, b) => b.usd - a.usd).slice(0, 5) };
+      };
+      const b = side(bids, true), a = side(asks, false);
+      // Compare the same distance on both sides, or the deeper list wins by length alone.
+      const reach = Math.min(mid - bids[bids.length - 1][0], asks[asks.length - 1][0] - mid);
+      const sum = (rows) => rows.reduce((t, [p, q]) => (Math.abs(p - mid) <= reach ? t + p * q : t), 0);
+      const bs = sum(bids), as = sum(asks);
+      s.book = { t: Date.now(), step, bids: b.walls, asks: a.walls, imbalance: bs + as ? (bs - as) / (bs + as) : 0, reach: reach / mid };
+      s.depthError = null;
+    }
+
+    atr(symbol) {
+      const c = this.sym[symbol].candles.slice(-15);
+      let t = 0;
+      for (let i = 1; i < c.length; i++) t += Math.max(c[i].h - c[i].l, Math.abs(c[i].h - c[i - 1].c), Math.abs(c[i].l - c[i - 1].c));
+      return c.length > 1 ? t / (c.length - 1) : 0;
+    }
+    score(symbol, now) {
+      now = now || Date.now();
+      const s = this.sym[symbol], c = s.candles;
+      if (c.length < 30 || !s.price) return null;
+      const last = c.slice(-5), vol = last.reduce((t, x) => t + x.v, 0);
+      const ratio = vol ? last.reduce((t, x) => t + 2 * x.b - x.v, 0) / vol : 0;
+      const flow = clamp(ratio * 300, -100, 100);
+
+      let buy = 0, sell = 0;
+      for (const w of s.whales) if (now - w.t < 300e3) { if (w.side === 'BUY') buy += w.usd; else sell += w.usd; }
+      const big = buy + sell ? (buy - sell) / (buy + sell) : 0;
+      const imb = s.book && now - s.book.t < 60e3 ? s.book.imbalance : 0;
+      const whale = clamp(big * 50 + imb * 100, -100, 100);
+
+      const ema = (n) => c.reduce((e, x, i) => (i ? e + (x.c - e) * (2 / (n + 1)) : x.c), 0);
+      const atr = this.atr(symbol) || s.price * 1e-4;
+      let pv = 0, vv = 0;
+      for (const x of c) { pv += ((x.h + x.l + x.c) / 3) * x.v; vv += x.v; }
+      const vwap = vv ? pv / vv : s.price;
+      const structure = clamp(((ema(9) - ema(21)) / atr) * 60 + ((s.price - vwap) / atr) * 10, -100, 100);
+
+      const w = this.paper.weights;
+      const total = (flow * w.flow + whale * w.whale + structure * w.structure) / (w.flow + w.whale + w.structure);
+      return { total, flow, whale, structure, block: this.block(symbol, now), stopPct: Math.max(CFG.atrMult * atr / s.price, CFG.minStop) };
+    }
+    block(symbol, now) {
+      const s = this.sym[symbol];
+      if (this.status !== 'live' || now - s.tradeAt > 15000) return 'no fresh data';
+      if (now - s.candles[s.candles.length - 1].t > 130e3) return 'candles are late';
+      if (now < (this.paper.cooldown[symbol] || 0)) return 'cooling down';
+      const today = dayKey(now);
+      const lost = this.paper.journal.reduce((t, j) => (dayKey(j.t) === today ? t + j.pnl : t), 0);
+      if (lost < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
+      return null;
+    }
+
+    tick() {
+      const now = Date.now();
+      if (this.status === 'live' && now - this.lastMsg > CFG.staleMs) this.setStatus('stale', 'Feed went quiet. New paper trades are paused.');
+      if (!this.paper.auto) return;
+      for (const x of SYMBOLS) {
+        if (this.paper.positions[x]) continue;
+        const sc = this.score(x, now);
+        if (sc && !sc.block && Math.abs(sc.total) >= CFG.enter) this.open(x, sc);
+      }
+    }
+    open(symbol, sc) {
+      const price = this.sym[symbol].price, side = sc.total > 0 ? 1 : -1;
+      const stop = price * sc.stopPct;
+      const notional = Math.min(this.paper.balance * CFG.riskPct / (sc.stopPct + 2 * CFG.fee), this.paper.balance * CFG.maxShare);
+      if (!(notional > 0)) return;
+      this.paper.positions[symbol] = {
+        side, entry: price, qty: notional / price, sl: price - side * stop, tp: price + side * stop * CFG.reward,
+        t: Date.now(), last: price, source: this.source, score: Math.round(sc.total),
+        votes: { flow: sc.flow, whale: sc.whale, structure: sc.structure },
+      };
+      this.log(`Paper ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened, score ${Math.round(sc.total)}`, side > 0 ? 'buy' : 'sell');
+      this.save();
+    }
+    pnl(p, price) { return p.side * (price - p.entry) * p.qty - (p.entry + price) * p.qty * CFG.fee; }
+    checkExit(symbol, price) {
+      const p = this.paper.positions[symbol];
+      if (!p || p.source !== this.source) return;
+      p.last = price;
+      if (p.side * (price - p.sl) <= 0) this.close(symbol, price, 'stop loss');
+      else if (p.side * (price - p.tp) >= 0) this.close(symbol, price, 'take profit');
+    }
+    close(symbol, price, why) {
+      const p = this.paper.positions[symbol];
+      if (!p) return;
+      delete this.paper.positions[symbol];
+      const pnl = this.pnl(p, price), w = this.paper.weights, learned = {};
+      if (why === 'stop loss' || why === 'take profit') {
+        for (const k of Object.keys(w)) {
+          const v = p.votes[k];
+          if (Math.abs(v) < 10) continue;
+          const right = (Math.sign(v) === p.side) === (pnl > 0);
+          w[k] = clamp(w[k] * (right ? 1.05 : 0.95), 0.5, 2);
+          learned[k] = right ? 5 : -5;
+        }
+      }
+      this.paper.balance += pnl;
+      this.paper.cooldown[symbol] = Date.now() + CFG.cooldownMs;
+      this.paper.journal.unshift({ t: Date.now(), symbol, side: p.side, entry: p.entry, exit: price, pnl, why, learned });
+      if (this.paper.journal.length > 200) this.paper.journal.length = 200;
+      this.log(`Paper ${symbol} closed by ${why}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, pnl >= 0 ? 'buy' : 'sell');
+      this.save();
+    }
+    setAuto(on) { this.paper.auto = !!on; this.log(`Paper auto-trade ${on ? 'on' : 'paused'}`); this.save(); }
+    reset() {
+      const auto = this.paper.auto;
+      this.paper = { auto, balance: CFG.startBalance, weights: { flow: 1, whale: 1, structure: 1 }, positions: {}, journal: [], cooldown: {} };
+      this.log('Paper account reset');
+      this.save();
+    }
+
+    view(symbol) {
+      if (!SYMBOLS.includes(symbol)) symbol = SYMBOLS[0];
+      const s = this.sym[symbol], now = Date.now();
+      const profile = new Map();
+      const cells = {};
+      for (const [t, m] of s.cells) {
+        cells[t] = [...m].map(([k, [sell, buy]]) => [k, sell, buy]);
+        for (const [k, [a, b]] of m) profile.set(k, (profile.get(k) || 0) + a + b);
+      }
+      let poc = null, best = 0;
+      for (const [k, v] of profile) if (v > best) { best = v; poc = (k + 0.5) * s.step; }
+      const keepT = Object.keys(cells).slice(-15);
+      const prices = {};
+      for (const x of SYMBOLS) prices[x] = this.sym[x].price;
+      return {
+        symbol, now, status: this.status, source: this.source, sourceName: this.sourceName || '', age: this.lastMsg ? now - this.lastMsg : null,
+        price: s.price, prices, step: s.step, poc, pocMinutes: s.cells.size, candles: s.candles.slice(-CFG.show),
+        cells: Object.fromEntries(keepT.map((t) => [t, cells[t]])),
+        book: s.book, depthError: s.depthError, whales: s.whales.slice(0, 12), score: this.score(symbol, now), enter: CFG.enter,
+        paper: {
+          auto: this.paper.auto, balance: this.paper.balance, weights: this.paper.weights, journal: this.paper.journal.slice(0, 30),
+          positions: Object.entries(this.paper.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, sl: p.sl, tp: p.tp, last: p.last, pnl: this.pnl(p, p.last) })),
+        },
+        logs: this.logs.slice(0, 20),
+      };
+    }
+  }
+
+  // Connects an engine to Binance. Tries futures first, then spot when futures sends nothing.
+  function startFeed(engine, opts) {
+    opts = opts || {};
+    const sources = opts.sources || SOURCES;
+    const WS = opts.WebSocket || WebSocket;
+    const get = opts.fetch || ((u) => fetch(u, { signal: AbortSignal.timeout(8000) }));
+    let i = 0, fails = 0, ws = null, gen = 0, depthPauseUntil = 0, stopped = false, retry = null, first = null;
+    let bad = sources.map(() => false);
+
+    const json = async (u) => {
+      const r = await get(u);
+      if (!r.ok) {
+        if (r.status === 429 || r.status === 418) depthPauseUntil = Date.now() + 1000 * (Number(r.headers.get('retry-after')) || 120);
+        throw new Error('HTTP ' + r.status);
+      }
+      return r.json();
+    };
+    async function history(src, g) {
+      await Promise.all(SYMBOLS.map(async (x) => {
+        try {
+          const rows = await json(`${src.rest}/klines?symbol=${x}&interval=1m&limit=${CFG.keep}`);
+          if (g !== gen) return;
+          // The live stream may already hold a newer copy of the last candle: keep that one.
+          const live = engine.sym[x].candles.slice();
+          engine.onKlines(x, rows);
+          for (const c of live) if (c.t >= rows[rows.length - 1][0]) engine.onKline(x, { t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, V: c.b });
+        } catch (e) { if (g === gen) engine.log(`${x}: candle history did not load (${e.message}). It will build up live.`, 'warn'); }
+      }));
+    }
+    async function depth() {
+      const g = gen, src = sources[i];
+      if (engine.status !== 'live' || Date.now() < depthPauseUntil) return;
+      await Promise.all(SYMBOLS.map(async (x) => {
+        try {
+          const d = await json(`${src.rest}/depth?symbol=${x}&limit=1000`);
+          if (g === gen) engine.onDepth(x, d.bids, d.asks);
+        } catch (e) { if (g === gen) engine.sym[x].depthError = e.message; }
+      }));
+    }
+    function fail(reason, had) {
+      if (stopped) return;
+      gen++;
+      clearTimeout(first);
+      const old = ws; ws = null;
+      if (old) { old.onopen = old.onmessage = old.onclose = old.onerror = null; try { old.close(); } catch (e) { /* already closed */ } }
+      fails = had ? 0 : fails + 1;
+      const from = sources[i].name;
+      if (bad.every(Boolean)) bad = sources.map(() => false);
+      if (!had) i = (i + 1) % sources.length;
+      engine.setStatus('offline');
+      engine.log(`${from}: ${reason}. Trying ${sources[i].name}.`, 'warn');
+      clearTimeout(retry);
+      retry = setTimeout(connect, Math.min(1000 * Math.pow(2, Math.max(0, fails - 1)), 30000));
+    }
+    async function connect() {
+      const g = ++gen;
+      // Some regions get the futures stream but not futures history or order book. Then spot is the fuller feed.
+      if (!bad[i]) {
+        try { await json(`${sources[i].rest}/klines?symbol=${SYMBOLS[0]}&interval=1m&limit=1`); }
+        catch (e) {
+          if (g !== gen) return;
+          bad[i] = true;
+          engine.log(`${sources[i].name}: history not available here (${e.message}).`, 'warn');
+          const other = sources.findIndex((x, k) => !bad[k]);
+          if (other >= 0) { i = other; connect(); return; }
+        }
+        if (g !== gen) return;
+      }
+      const src = sources[i];
+      let had = false;
+      const streams = SYMBOLS.map((x) => `${x.toLowerCase()}@aggTrade/${x.toLowerCase()}@kline_1m`).join('/');
+      try { ws = new WS(src.ws + streams); } catch (e) { fail('could not connect', false); return; }
+      first = setTimeout(() => { if (g === gen && !had) fail('no data', false); }, CFG.firstDataMs);
+      ws.onmessage = (ev) => {
+        if (g !== gen) return;
+        let d;
+        try { d = JSON.parse(ev.data).data; } catch (e) { return; }
+        if (!d || !engine.sym[d.s]) return;
+        if (!had) {
+          had = true; fails = 0;
+          engine.setSource(src);
+          history(src, g);
+          engine.lastMsg = Date.now();
+          engine.setStatus('live', `Live data from ${src.name}`);
+          depth();
+        }
+        engine.lastMsg = Date.now();
+        if (engine.status === 'stale') engine.setStatus('live', 'Feed is back');
+        if (d.e === 'aggTrade') engine.onTrade(d.s, d);
+        else if (d.e === 'kline') engine.onKline(d.s, d.k);
+      };
+      ws.onerror = () => {};
+      ws.onclose = () => { if (g === gen) fail(had ? 'connection dropped' : 'could not connect', had); };
+    }
+    connect();
+    const timers = [
+      setInterval(depth, CFG.depthMs),
+      setInterval(() => {
+        engine.tick();
+        if (ws && engine.status === 'stale' && Date.now() - engine.lastMsg > 2 * CFG.staleMs) fail('connection went silent', true);
+      }, 1000),
+    ];
+    return { stop() { stopped = true; gen++; timers.forEach(clearInterval); clearTimeout(retry); clearTimeout(first); if (ws) { ws.onclose = null; ws.close(); } } };
+  }
+
+  return { Engine, startFeed, SYMBOLS, SOURCES, CFG, niceStep };
+});
+</script>
+<script>
+{
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
+  const { SYMBOLS, Engine, startFeed } = window.Apex;
+  let symbol = SYMBOLS.includes(store.get('apex-symbol')) ? store.get('apex-symbol') : SYMBOLS[0];
+  let view = null, got = 0, picked = null, pin = '', resend = null, act = () => {}, pick = () => {};
+
+  const digits = (p) => (p >= 1000 ? 1 : p >= 10 ? 2 : 4);
+  const money = (p) => (p ? p.toLocaleString('en-US', { minimumFractionDigits: digits(p), maximumFractionDigits: digits(p) }) : '–');
+  const short = (n) => { const a = Math.abs(n); return a >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : a >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : a >= 10 ? n.toFixed(1) : n.toFixed(3); };
+  const sign = (n, d) => { const t = Math.abs(n).toFixed(d); return (Number(t) === 0 ? '' : n > 0 ? '+' : '−') + t; };
+  const usd = (n) => (n >= 0 ? '+$' : '−$') + Math.abs(n).toFixed(2);
+  const time = (t, s) => new Date(t).toLocaleTimeString('en-GB', s ? {} : { hour: '2-digit', minute: '2-digit' });
+  const tone = (n) => (n >= 0 ? 'up' : 'down');
+
+  for (const s of SYMBOLS) {
+    const b = el('button'); b.id = 'btn-' + s;
+    b.append(el('span', '', s.replace('USDT', '')), el('small', '', '–'));
+    b.onclick = () => { symbol = s; picked = null; store.set('apex-symbol', s); view = null; mark(); pick(s); };
+    $('tabs').append(b);
+  }
+  function mark() { for (const s of SYMBOLS) $('btn-' + s).setAttribute('aria-pressed', s === symbol); $('pair').textContent = symbol + ', 1 minute'; }
+  mark();
+
+  function status() {
+    const quiet = got && Date.now() - got > 6000;
+    let st = view ? view.status : 'connecting', text;
+    if (quiet) { st = 'offline'; text = 'No answer from the server. Numbers below are old.'; }
+    else if (st === 'live') text = `Live, ${view.sourceName}` + (view.source === 'spot' ? ' (futures feed not reachable)' : '');
+    else if (st === 'stale') text = `Feed quiet for ${Math.round(view.age / 1000)}s. Numbers below are old.`;
+    else if (st === 'offline') text = 'Not connected. Retrying…' + (view.price ? ' Numbers below are old.' : '');
+    else text = 'Connecting to Binance…';
+    $('dot').className = st; $('status').textContent = text;
+  }
+  setInterval(status, 1000);
+
+  function render(v) {
+    if (v.symbol !== symbol) return;
+    view = v; got = Date.now(); status();
+    for (const s of SYMBOLS) $('btn-' + s).lastChild.textContent = money(v.prices[s]);
+    $('price').textContent = money(v.price);
+    $('poc').textContent = v.poc ? `${money(v.poc)}, from ${v.pocMinutes} min of trades seen` : 'waiting for trades';
+    $('auto').textContent = 'Paper auto-trade: ' + (v.paper.auto ? 'on' : 'paused');
+    $('auto').setAttribute('aria-pressed', v.paper.auto);
+
+    const sc = v.score;
+    $('total').textContent = sc ? `${sign(sc.total, 0)} ${sc.total >= v.enter ? 'LONG' : sc.total <= -v.enter ? 'SHORT' : 'WAIT'}` : 'loading';
+    const bar = $('bar'), t = sc ? sc.total : 0;
+    bar.style.cssText = `width:${Math.abs(t) / 2}%;left:${t >= 0 ? 50 : 50 + t / 2}%;background:var(--${t >= 0 ? 'buy' : 'sell'})`;
+    const tile = (name, n, note) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', typeof n === 'number' ? tone(n) : '', typeof n === 'number' ? sign(n, 0) : n), el('span', 'dim', note)); return d; };
+    const w = v.paper.weights;
+    $('tiles').replaceChildren(...(sc ? [
+      tile('Order flow', sc.flow, `weight ${w.flow.toFixed(2)}`), tile('Whales and book', sc.whale, `weight ${w.whale.toFixed(2)}`),
+      tile('Structure', sc.structure, `weight ${w.structure.toFixed(2)}`), tile('Risk check', sc.block ? 'Blocked' : 'OK', sc.block || `stop ${(sc.stopPct * 100).toFixed(2)}%`),
+    ] : [el('div', 'dim', 'Needs 30 candles first.')]));
+
+    walls($('bids'), v.book && v.book.bids, 'buy', v); walls($('asks'), v.book && v.book.asks, 'sell', v);
+    $('booknote').textContent = v.book
+      ? `Book within ${(v.book.reach * 100).toFixed(2)}% of price: ${v.book.imbalance >= 0 ? 'bids' : 'asks'} heavier by ${Math.abs(v.book.imbalance * 100).toFixed(0)}%. Updated ${time(v.book.t, true)}.` + (v.depthError ? ` Last refresh failed (${v.depthError}).` : '')
+      : v.depthError ? `Order book did not load (${v.depthError}).` : 'Loading order book…';
+
+    $('whales').replaceChildren(...(v.whales.length ? v.whales.map((x) => {
+      const d = el('div', 'row'); d.append(el('span', 'dim', time(x.t, true)), el('b', x.side === 'BUY' ? 'up' : 'down', x.side), el('span', '', money(x.price)), el('span', '', '$' + short(x.usd))); return d;
+    }) : [el('div', 'dim', 'None seen yet.')]));
+
+    const p = v.paper;
+    $('bal').textContent = `pretend balance $${p.balance.toFixed(2)}`;
+    $('pos').replaceChildren(...(p.positions.length ? p.positions.map((x) => {
+      const d = el('div', 'item'), r = el('div', 'row');
+      r.append(el('b', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol}`), el('b', tone(x.pnl), usd(x.pnl)));
+      d.append(r, el('div', 'dim', `${short(x.qty)} at ${money(x.entry)}. Stop ${money(x.sl)}, target ${money(x.tp)}`)); return d;
+    }) : [el('div', 'dim', `None open. One opens when the score passes ±${v.enter}.`)]));
+    $('journal').replaceChildren(...(p.journal.length ? p.journal.map((x) => {
+      const d = el('div'), learned = Object.entries(x.learned || {}).map(([k, n]) => `${k} ${n > 0 ? '+' : '−'}5%`).join(', ');
+      d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${x.why}${learned ? '. Weights: ' + learned : ''}`)); return d;
+    }) : [el('div', 'dim', 'No closed paper trades yet.')]));
+    $('log').replaceChildren(...v.logs.map((x) => el('div', x.kind === 'warn' ? 'warn' : '', `${time(x.t, true)} ${x.text}`)));
+    draw(); ladder();
+  }
+  function walls(box, rows, side, v) {
+    const max = v.book ? Math.max(...v.book.bids.concat(v.book.asks).map((x) => x.usd)) : 1;
+    box.replaceChildren(...(rows || []).map((x) => {
+      const d = el('div', 'wall'), i = el('i'); i.style.cssText = `width:${(x.usd / max) * 100}%;background:var(--${side})`;
+      d.append(i, el('span', '', money(x.price)), el('span', 'dim', '$' + short(x.usd))); return d;
+    }));
+  }
+
+  const canvas = $('chart'), ctx = canvas.getContext('2d');
+  let geo = null;
+  function draw() {
+    const W = canvas.clientWidth, H = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) { canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.font = '12px ui-monospace, monospace'; ctx.textBaseline = 'middle';
+    const c = view ? view.candles : [];
+    if (c.length < 2) { ctx.fillStyle = '#94a3b8'; ctx.fillText('Waiting for candles', 10, H / 2); geo = null; return; }
+    const right = 72, pw = W - right, top = 8, ph = H * 0.66, ct = ph + 26, ch = H - ct - 22, cw = pw / c.length;
+    let lo = Math.min(...c.map((x) => x.l)), hi = Math.max(...c.map((x) => x.h));
+    if (view.poc && view.poc > lo - (hi - lo) && view.poc < hi + (hi - lo)) { lo = Math.min(lo, view.poc); hi = Math.max(hi, view.poc); }
+    if (hi === lo) { hi *= 1.0001; lo *= 0.9999; }
+    const y = (p) => top + (hi - p) / (hi - lo) * (ph - top);
+    geo = { cw, n: c.length };
+    ctx.lineWidth = 1;
+    for (let k = 0; k < 4; k++) {
+      const p = hi - (hi - lo) * k / 3, yy = y(p);
+      ctx.strokeStyle = '#1e293b'; ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(pw, yy); ctx.stroke();
+      ctx.fillStyle = '#94a3b8'; ctx.fillText(money(p), pw + 5, yy);
+    }
+    const at = c.findIndex((x) => x.t === picked);
+    if (at >= 0) { ctx.fillStyle = 'rgba(148,163,184,.18)'; ctx.fillRect(at * cw, 0, cw, H - 18); }
+    c.forEach((x, k) => {
+      const X = k * cw + cw / 2; ctx.fillStyle = ctx.strokeStyle = x.c >= x.o ? '#10b981' : '#ef4444';
+      ctx.beginPath(); ctx.moveTo(X, y(x.h)); ctx.lineTo(X, y(x.l)); ctx.stroke();
+      const a = y(Math.max(x.o, x.c)), b = y(Math.min(x.o, x.c)); ctx.fillRect(k * cw + 1, a, Math.max(1, cw - 2), Math.max(1, b - a));
+    });
+    if (view.poc) { ctx.strokeStyle = '#facc15'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, y(view.poc)); ctx.lineTo(pw, y(view.poc)); ctx.stroke(); }
+    let sum = 0; const cvd = c.map((x) => (sum += 2 * x.b - x.v));
+    const cl = Math.min(0, ...cvd), cx = Math.max(0, ...cvd), cy = (n) => ct + (cx - n) / ((cx - cl) || 1) * ch;
+    ctx.strokeStyle = '#475569'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(0, cy(0)); ctx.lineTo(pw, cy(0)); ctx.stroke();
+    ctx.strokeStyle = '#3b82f6'; ctx.lineWidth = 2; ctx.beginPath();
+    cvd.forEach((n, k) => ctx.lineTo(k * cw + cw / 2, cy(n))); ctx.stroke();
+    ctx.fillStyle = '#94a3b8'; ctx.fillText(short(sum), pw + 5, clampY(cy(sum), ct, ct + ch));
+    ctx.fillText(time(c[0].t), 0, H - 8);
+    const end = time(c[c.length - 1].t); ctx.fillText(end, pw - ctx.measureText(end).width, H - 8);
+    if (at >= 0) { const x = c[at], d = 2 * x.b - x.v; $('read').textContent = `${time(x.t)}  O ${money(x.o)}  H ${money(x.h)}  L ${money(x.l)}  C ${money(x.c)}  Volume ${short(x.v)}  Delta ${d >= 0 ? '+' : ''}${short(d)}`; }
+    else $('read').textContent = 'Tap a candle to see its numbers.';
+  }
+  const clampY = (n, a, b) => Math.max(a + 6, Math.min(b - 6, n));
+  const choose = (e) => {
+    if (!geo || !view) return;
+    const k = Math.floor((e.clientX - canvas.getBoundingClientRect().left) / geo.cw);
+    if (k < 0 || k >= view.candles.length) return;
+    picked = view.candles[k].t; draw(); ladder();
+  };
+  canvas.addEventListener('pointerdown', choose);
+  canvas.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') choose(e); });
+  canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') { picked = null; if (view) { draw(); ladder(); } } });
+
+  function ladder() {
+    const times = Object.keys(view.cells).map(Number).sort((a, b) => a - b), t = picked || times[times.length - 1], raw = t && view.cells[t];
+    $('ladtime').textContent = t ? time(t) + (times[0] === t && view.pocMinutes <= 15 ? ', partial minute' : '') : '';
+    if (!raw) { $('ladder').replaceChildren(el('div', 'small dim', picked ? 'No footprint for this candle. It covers up to the last 15 minutes seen live.' : 'Waiting for trades…')); return; }
+    const ks = raw.map((r) => r[0]), span = Math.max(...ks) - Math.min(...ks) + 1, f = Math.ceil(span / 14), m = new Map();
+    for (const [k, s, b] of raw) { const g = Math.floor(k / f), o = m.get(g) || [0, 0]; o[0] += s; o[1] += b; m.set(g, o); }
+    const rows = [...m].sort((a, b) => b[0] - a[0]), max = Math.max(...rows.map(([, [s, b]]) => Math.max(s, b))), top = Math.max(...rows.map(([, [s, b]]) => s + b));
+    $('ladder').replaceChildren(...rows.map(([g, [s, b]]) => {
+      const d = el('div', 'lad'), side = (n) => { const x = el('div'), i = el('i'); i.style.width = (n / max) * 100 + '%'; x.append(i, el('span', '', short(n))); return x; };
+      d.append(side(s), el('div', s + b === top ? 'poc' : '', money(g * f * view.step)), side(b)); return d;
+    }));
+  }
+  new ResizeObserver(() => draw()).observe(canvas);
+
+  function local() {
+    let saved = null; try { saved = JSON.parse(store.get('apex-paper')); } catch (e) { /* start fresh */ }
+    const engine = new Engine(saved, (s) => store.set('apex-paper', JSON.stringify(s)));
+    startFeed(engine, window.APEX_SOURCES ? { sources: window.APEX_SOURCES } : {});
+    const show = () => render(engine.view(symbol));
+    setInterval(show, 500); pick = show; show();
+    setInterval(() => { if (Object.keys(engine.paper.positions).length) engine.save(); }, 10000);
+    act = (what) => { if (what === 'reset') engine.reset(); else engine.setAuto(what === 'auto/on'); show(); };
+    $('mode').textContent = 'Runs in this browser while the page is open';
+  }
+  function remote() {
+    let es = null;
+    pick = (s) => { if (es) es.close(); es = new EventSource('api/stream?symbol=' + s); es.onmessage = (e) => render(JSON.parse(e.data)); };
+    pick(symbol);
+    act = async (what) => {
+      let r; try { r = await fetch('api/' + what, { method: 'POST', headers: { 'x-apex-pin': pin } }); } catch (e) { r = null; }
+      if (r && r.ok) { $('pinbox').classList.remove('on'); return; }
+      resend = what; $('pinbox').classList.add('on');
+      $('pinmsg').textContent = r ? (await r.json().catch(() => ({}))).error || 'Refused' : 'Server not reachable';
+    };
+    $('mode').textContent = 'Runs on the server, also with this page closed';
+  }
+  $('auto').onclick = () => { if (view) act(view.paper.auto ? 'auto/off' : 'auto/on'); };
+  let armed = 0;
+  $('reset').onclick = () => {
+    if (Date.now() - armed < 4000) { armed = 0; $('reset').textContent = 'Reset paper'; act('reset'); return; }
+    armed = Date.now(); $('reset').textContent = 'Tap again to erase'; setTimeout(() => { $('reset').textContent = 'Reset paper'; }, 4000);
+  };
+  $('pinbox').onsubmit = (e) => { e.preventDefault(); pin = $('pin').value; $('pin').value = ''; if (resend) act(resend); };
+
+  (async () => {
+    if (location.protocol.startsWith('http')) {
+      try { const r = await fetch('api/health', { signal: AbortSignal.timeout(4000) }); if (r.ok && (await r.json()).app === 'apex') return remote(); } catch (e) { /* no server here */ }
+    }
+    local();
+  })();
+}
+</script>
+</body>
+</html>

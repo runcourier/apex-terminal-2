@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: apex-terminal
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: APEX_PIN
+        sync: false
