@@ -18,4 +18,9 @@ Test on 12 days of real one-second data (BTC, ETH, SOL): it still loses about 0.
 
 ## Futures data
 
-The board uses the Binance Futures live stream for prices, trades and new candles. Where Binance does not serve futures history (HTTP 451 or no browser access), past candles and the order book come from Binance Spot, scaled to the futures price and daily volume, and the status line says so. All back tests above used Spot data.
+Prices, trades, new candles, funding and the order book are live from Binance Futures. Where Binance does not serve futures history (HTTP 451 or no browser access), past candles come from Binance Spot, scaled to the futures price and daily volume, and the status line says so. The order book is then built from the live stream of changes, so it only holds levels that changed since the page opened. Funding is charged to open paper trades while the page or server is running.
+
+Tests on Binance Futures data, after fees:
+
+- Slow bot 2023 to 2026, with real funding: +154% (26% a year), worst drop 48%. Buying and holding the same five coins: +218%. 52% of 30-day periods lost.
+- Scalping bot, 18 to 29 December 2026, BTC, ETH, SOL: loses 0.07% to 0.08% a trade. None of 72 rule and target mixes made money in both halves.

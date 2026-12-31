@@ -8,7 +8,7 @@
 
   const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
   const SOURCES = [
-    { id: 'futures', name: 'Binance Futures', ws: 'wss://fstream.binance.com/market/stream?streams=', rest: 'https://fapi.binance.com/fapi/v1', fill: 'spot' },
+    { id: 'futures', name: 'Binance Futures', ws: 'wss://fstream.binance.com/market/stream?streams=', rest: 'https://fapi.binance.com/fapi/v1', fill: 'spot', book: 'wss://fstream.binance.com/public/stream?streams=' },
     { id: 'spot', name: 'Binance Spot', ws: 'wss://data-stream.binance.vision/stream?streams=', rest: 'https://data-api.binance.vision/api/v3' },
   ];
   const CFG = {
@@ -28,7 +28,7 @@
     const j = Array.isArray(s.journal) ? s.journal : [], key = today(Date.now());
     return {
       balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance, positions: s.positions || {}, journal: j,
-      wins: s.wins ?? j.filter((x) => x.pnl > 0).length, losses: s.losses ?? j.filter((x) => x.pnl <= 0).length, fees: s.fees || 0,
+      wins: s.wins ?? j.filter((x) => x.pnl > 0).length, losses: s.losses ?? j.filter((x) => x.pnl <= 0).length, fees: s.fees || 0, funding: s.funding || 0,
       orders: {}, streak: s.streak || 0, pauseUntil: s.pauseUntil || 0,
       day: s.day || { key, pnl: j.reduce((t, x) => (today(x.t) === key ? t + x.pnl : t), 0) },
     };
@@ -74,7 +74,7 @@
       this.sym = {};
       for (const x of SYMBOLS) this.sym[x] = this.blank();
     }
-    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null, slow: [], votes: null, secs: [], inside: null }; }
+    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null, slow: [], votes: null, secs: [], inside: null, fund: null, lv: null }; }
     save() { this.onSave(this.exportState()); }
     exportState() { return JSON.parse(JSON.stringify(Object.assign({}, this.paper, { scalp: this.scalp }))); }
     log(text, kind) {
@@ -165,6 +165,37 @@
         if (move <= -SCALP.stop) this.close(symbol, price * (1 - q.side * SCALP.slip), 'stop loss', this.scalp);
         else if (move > SCALP.target) this.close(symbol, q.entry * (1 + q.side * SCALP.target), 'take profit', this.scalp, SCALP.maker);
       }
+    }
+    // Futures holders pay each other every few hours. A positive rate: longs pay shorts.
+    onFunding(symbol, price, rate, next) {
+      const s = this.sym[symbol], was = s.fund;
+      if (!(next > 0) || !Number.isFinite(rate)) return;
+      s.fund = { rate, next };
+      if (!was || next <= was.next || Date.now() < was.next) return;
+      for (const a of [this.paper, this.scalp]) {
+        const p = a.positions[symbol];
+        if (!p || p.t >= was.next) continue;
+        const got = -p.side * was.rate * p.qty * price;
+        a.balance += got; a.funding += got;
+        a.day = { key: today(Date.now()), pnl: this.dayPnl(a, Date.now()) + got };
+        this.log(`${symbol} funding ${got >= 0 ? 'received' : 'paid'}: $${Math.abs(got).toFixed(2)}`, got >= 0 ? 'buy' : 'sell');
+        this.save();
+      }
+    }
+    // Live changes to the order book. Every message carries the new full size of each price it names.
+    onBookChange(symbol, bids, asks) {
+      const s = this.sym[symbol], v = s.lv || (s.lv = { since: Date.now(), b: new Map(), a: new Map() });
+      for (const [m, rows] of [[v.b, bids], [v.a, asks]]) for (const [p, q] of rows) if (+q) m.set(+p, +q); else m.delete(+p);
+    }
+    buildBook(symbol) {
+      const s = this.sym[symbol], v = s.lv;
+      if (!v || !s.price || Date.now() - v.since < 5000) return false;
+      const near = (m, d) => [...m].filter(([p]) => Math.abs(p / s.price - 1) < 0.01).sort((x, y) => d * (x[0] - y[0]));
+      const bids = near(v.b, -1), asks = near(v.a, 1);
+      if (bids.length < 10 || asks.length < 10) return false;
+      this.onDepth(symbol, bids, asks);
+      s.book.since = v.since;
+      return true;
     }
     onDepth(symbol, bids, asks) {
       const s = this.sym[symbol];
@@ -328,13 +359,13 @@
     stats(now, a) {
       a = a || this.paper;
       const open = Object.values(a.positions).reduce((t, p) => t + this.pnl(p, p.last), 0), closed = a.balance - CFG.startBalance;
-      return { start: CFG.startBalance, open, closed, total: closed + open, today: this.dayPnl(a, now), wins: a.wins, losses: a.losses, fees: a.fees, gross: closed + a.fees };
+      return { start: CFG.startBalance, open, closed, total: closed + open, today: this.dayPnl(a, now), wins: a.wins, losses: a.losses, fees: a.fees, gross: closed + a.fees - a.funding, funding: a.funding };
     }
     positions(a) { return Object.entries(a.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, last: p.last, t: p.t, agent: p.agent, pnl: this.pnl(p, p.last) })); }
     signals(now) {
       return SYMBOLS.map((x) => {
         const p = this.paper.positions[x];
-        return { symbol: x, votes: this.sym[x].votes, block: this.block(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 };
+        return { symbol: x, fund: this.sym[x].fund, votes: this.sym[x].votes, block: this.block(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 };
       });
     }
 
@@ -372,13 +403,14 @@
   }
 
   // Connects an engine to Binance. Tries futures first, then spot when futures sends nothing.
-  // Some places get the live futures stream but not futures history or order book. Then prices, trades and new candles
-  // are futures, and only the past candles and the order book come from spot, scaled to futures price and volume.
+  // Some places get the live futures stream but not futures history or order book. Then only the past candles come
+  // from spot, scaled to futures price and volume; the order book is built from the futures stream of changes.
   function startFeed(engine, opts) {
     opts = opts || {};
     const sources = opts.sources || SOURCES;
     const WS = opts.WebSocket || WebSocket;
     const get = opts.fetch || ((u) => fetch(u, { signal: AbortSignal.timeout(8000) }));
+    let bookWs = null, focus = opts.symbols || SYMBOLS;
     let fill = null, day = {}, conv = {};
     let i = 0, fails = 0, ws = null, gen = 0, depthPauseUntil = 0, stopped = false, retry = null, first = null;
 
@@ -438,14 +470,30 @@
     async function depth() {
       const g = gen, src = sources[i];
       if (engine.status !== 'live' || Date.now() < depthPauseUntil) return;
-      await Promise.all(SYMBOLS.map(async (x) => {
+      await Promise.all((fill ? focus : SYMBOLS).map(async (x) => {
         try {
-          if (fill && !conv[x]) return;
+          if (fill && (!conv[x] || engine.sym[x].lv)) return; // the live futures book is there
           const d = await json(`${(fill || src).rest}/depth?symbol=${x}&limit=1000`), k = fill ? engine.sym[x].price / ((+d.bids[0][0] + +d.asks[0][0]) / 2) : 1;
           const move = (rows) => (fill ? rows.map(([p, q]) => [p * k, q]) : rows);
           if (g === gen) engine.onDepth(x, move(d.bids), move(d.asks));
         } catch (e) { if (g === gen) engine.sym[x].depthError = e.message; }
       }));
+    }
+    // The futures book as a live stream, for the coins on screen, where the full book cannot be asked for.
+    function book() {
+      const old = bookWs; bookWs = null;
+      if (old) { old.onmessage = old.onclose = null; try { old.close(); } catch (e) { /* already closed */ } }
+      for (const x of SYMBOLS) engine.sym[x].lv = null;
+      if (stopped || !fill || !sources[i].book || engine.status === 'offline') return;
+      let w;
+      try { w = new WS(sources[i].book + focus.map((x) => `${x.toLowerCase()}@depth@500ms`).join('/')); } catch (e) { return; }
+      bookWs = w;
+      w.onmessage = (ev) => {
+        let d; try { d = JSON.parse(ev.data).data; } catch (e) { return; }
+        if (d && d.e === 'depthUpdate' && engine.sym[d.s]) engine.onBookChange(d.s, d.b, d.a);
+      };
+      w.onerror = () => {};
+      w.onclose = () => { if (bookWs === w) { bookWs = null; for (const x of SYMBOLS) engine.sym[x].lv = null; setTimeout(() => { if (!bookWs) book(); }, 5000); } };
     }
     function fail(reason, had) {
       if (stopped) return;
@@ -457,6 +505,7 @@
       const from = sources[i].name;
       if (!had) i = (i + 1) % sources.length;
       engine.setStatus('offline');
+      book();
       engine.log(`${from}: ${reason}. Trying ${sources[i].name}.`, 'warn');
       clearTimeout(retry);
       retry = setTimeout(connect, Math.min(1000 * Math.pow(2, Math.max(0, fails - 1)), 30000));
@@ -469,7 +518,7 @@
         catch (e) {
           if (g !== gen) return;
           borrow = sources.find((x) => x.id === sources[i].fill) || null;
-          engine.log(`${sources[i].name}: past candles not available here (${e.message}). Live data is futures, past candles and order book come from ${borrow ? borrow.name : 'nowhere'}.`, 'warn');
+          engine.log(`${sources[i].name}: past candles not available here (${e.message}). Live data is futures, past candles come from ${borrow ? borrow.name : 'nowhere'}.`, 'warn');
         }
         if (g !== gen) return;
       }
@@ -477,7 +526,7 @@
       engine.filled = !!fill;
       const src = sources[i];
       let had = false;
-      const streams = SYMBOLS.map((x) => `${x.toLowerCase()}@aggTrade/${x.toLowerCase()}@kline_1m${fill ? `/${x.toLowerCase()}@miniTicker` : ''}`).join('/');
+      const streams = SYMBOLS.map((x) => `${x.toLowerCase()}@aggTrade/${x.toLowerCase()}@kline_1m${sources[i].fill ? `/${x.toLowerCase()}@markPrice` : ''}${fill ? `/${x.toLowerCase()}@miniTicker` : ''}`).join('/');
       try { ws = new WS(src.ws + streams); } catch (e) { fail('could not connect', false); return; }
       first = setTimeout(() => { if (g === gen && !had) fail('no data', false); }, CFG.firstDataMs);
       ws.onmessage = (ev) => {
@@ -494,11 +543,13 @@
           slowAt = 0;
           slow();
           depth();
+          book();
         }
         engine.lastMsg = Date.now();
         if (engine.status === 'stale') engine.setStatus('live', 'Feed is back');
         if (d.e === 'aggTrade') engine.onTrade(d.s, d);
         else if (d.e === 'kline') engine.onKline(d.s, d.k);
+        else if (d.e === 'markPriceUpdate') engine.onFunding(d.s, +d.p, +d.r, d.T);
         else if (d.e === '24hrMiniTicker') day[d.s] = { c: +d.c, v: +d.v };
       };
       ws.onerror = () => {};
@@ -508,12 +559,13 @@
     const timers = [
       setInterval(depth, CFG.depthMs),
       setInterval(slow, 2000),
+      setInterval(() => { for (const x of focus) engine.buildBook(x); }, 2000),
       setInterval(() => {
         engine.tick();
         if (ws && engine.status === 'stale' && Date.now() - engine.lastMsg > 2 * CFG.staleMs) fail('connection went silent', true);
       }, 1000),
     ];
-    return { stop() { stopped = true; gen++; timers.forEach(clearInterval); clearTimeout(retry); clearTimeout(first); if (ws) { ws.onclose = null; ws.close(); } } };
+    return { focus(x) { if (focus[0] === x && focus.length === 1) return; focus = [x]; if (fill && engine.status === 'live') { book(); depth(); } }, stop() { stopped = true; book(); gen++; timers.forEach(clearInterval); clearTimeout(retry); clearTimeout(first); if (ws) { ws.onclose = null; ws.close(); } } };
   }
 
   return { Engine, startFeed, slowVotes, SCALP, SYMBOLS, SOURCES, CFG, niceStep };

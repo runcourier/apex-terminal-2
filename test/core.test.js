@@ -115,3 +115,11 @@ test('support and resistance: touch and turn gives a trade, no turn gives none',
     assert.equal(r.support, 90000); assert.equal(r.resist, 91000); assert.equal(r.level, want);
   }
 });
+test('funding: longs pay a positive rate once, shorts receive it, totals add up', () => {
+  const e = fresh(), next = Date.now() - 1000, pos = (side) => ({ v: 2, side, entry: 100, qty: 10, last: 100, t: next - 5000, source: 'futures' });
+  e.paper.positions.BTCUSDT = pos(1); e.scalp.positions.BTCUSDT = pos(-1);
+  e.onFunding('BTCUSDT', 100, 0.001, next); assert.equal(e.paper.funding, 0);
+  e.onFunding('BTCUSDT', 100, 0.002, next + 288e5); e.onFunding('BTCUSDT', 100, 0.002, next + 288e5);
+  assert.ok(Math.abs(e.paper.funding + 1) < 1e-9); assert.ok(Math.abs(e.scalp.funding - 1) < 1e-9);
+  const s = e.stats(Date.now()); assert.ok(Math.abs(s.closed + 1) < 1e-9); assert.ok(Math.abs(s.gross) < 1e-9);
+});

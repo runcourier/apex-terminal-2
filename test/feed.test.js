@@ -37,6 +37,13 @@ test('blocked futures history: live futures stays, spot fills the past scaled to
   assert.equal(e.source, 'futures'); assert.equal(e.view('BTCUSDT').filled, true);
   assert.ok(Math.abs(c[0].h - 111.1) < 1e-9); assert.equal(c[0].v, 20); assert.equal(c[0].b, 10);
   assert.equal(c[2].v, 7, 'live futures candle kept'); assert.ok(Math.abs(e.sym.BTCUSDT.slow[0][3] - 101) < 1e-9);
+  await wait(() => socks.length === 2); assert.ok(socks[1].url.includes('/public/') && socks[1].url.includes('btcusdt@depth'));
+  const side = (from, d) => Array.from({ length: 12 }, (_, n) => [String(from + d * n * 0.01), '1']);
+  socks[1].say({ e: 'depthUpdate', s: 'BTCUSDT', b: side(100.99, -1), a: side(101.01, 1) });
+  socks[1].say({ e: 'depthUpdate', s: 'BTCUSDT', b: [['100.99', '0'], ['100.98', '5']], a: [['50', '1'], ['101.5', '2']] });
+  assert.equal(e.buildBook('BTCUSDT'), false, 'too early'); e.sym.BTCUSDT.lv.since -= 6000; assert.equal(e.buildBook('BTCUSDT'), true);
+  assert.equal(e.sym.BTCUSDT.lv.b.has(100.99), false); assert.equal(e.sym.BTCUSDT.lv.b.get(100.98), 5); assert.ok(e.sym.BTCUSDT.book.asks.every((w) => w.price > 100), 'far levels left out');
+  f.focus('ETHUSDT'); await wait(() => socks.length === 3); assert.ok(socks[2].url.includes('ethusdt@depth') && !socks[2].url.includes('btcusdt'));
   f.stop();
 });
 test('a dead futures stream moves on to spot', async () => {
