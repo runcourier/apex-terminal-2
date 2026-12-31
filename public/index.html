@@ -27,6 +27,7 @@ input{font:inherit;font-size:16px;color:var(--ink);background:var(--deep);border
 main{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
 @media(min-width:1000px){main{grid-template-columns:minmax(0,7fr) minmax(0,5fr)}}
 .col{display:grid;gap:12px;align-content:start}
+@media(max-width:999px){.col:last-child{order:-1}}
 .row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap}
 #price{font-size:24px;font-weight:700}
 canvas{display:block;width:100%;height:320px;touch-action:pan-y}
@@ -56,8 +57,10 @@ canvas{display:block;width:100%;height:320px;touch-action:pan-y}
 .nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
 @media(min-width:700px){.nums{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .nums b{font-size:21px}.pretend{background:#422006;color:#fde68a;border-radius:6px;padding:2px 8px;font-size:13px}
-.sig{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;gap:4px 10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
-.sig .meter{margin:0}.sig b:last-of-type{text-align:end}.sig span{grid-column:2/-1;font-size:13px}
+.sig{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:4px 10px;align-items:baseline;padding:9px 0;border-top:1px solid var(--line)}
+.sig span{grid-column:2/-1;font-size:13px}
+.agent{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:1px solid var(--line)}
+.agent span{grid-column:1/-1;font-size:13px}.agent.first{border-top:0}
 footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 </style>
 </head>
@@ -66,7 +69,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   <div class="row"><p id="botline" role="status">Bot connect ho raha hai…</p><span class="pretend">Paper trading, asli paisa nahi</span></div>
   <div id="botnote" class="small dim"></div>
   <div class="nums" id="nums"></div>
-  <h2>Har coin ka signal</h2>
+  <h2>Har coin par faisla</h2>
   <div id="sigs"></div>
   <h2 style="margin-top:14px">Bot ki trades</h2>
   <div id="recent" class="list"></div>
@@ -96,21 +99,15 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     </section>
   </div>
   <div class="col">
-    <section>
-      <div class="row"><h2>Consensus score</h2><span id="total">–</span></div>
-      <div class="meter"><i id="bar"></i></div>
-      <div class="tiles" id="tiles"></div>
-    </section>
+    <section><h2 id="ahead">Trade karne wale agents</h2><div id="traders"></div></section>
+    <section><h2>Nazar rakhne wale agents</h2><p class="small dim" style="margin:0 0 8px">Ye trade nahi karte. Order flow, VWAP aur Structure ne purani data ke test mein fees ke baad nuqsan kiya. Whale aur Order book ki purani data nahi milti, is liye un ka test nahi hua.</p><div id="watchers"></div></section>
+    <section><h2>4 saal ka test</h2><p style="margin:0 0 8px">Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:</p><div class="tiles" id="proof"></div><p class="small dim" style="margin:8px 0 0">Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.</p></section>
     <section><h2 id="whead">Large trades ($50k and up)</h2><div id="whales" class="list"></div></section>
-    <section>
-      <div class="row"><h2>Paper positions</h2><span id="bal" class="small dim"></span></div>
-      <div id="pos"></div>
-    </section>
     <section><h2>Paper trade journal</h2><div id="journal" class="list"></div></section>
     <section><h2>System log</h2><div id="log" class="list dim"></div></section>
   </div>
 </main>
-<footer>Prices, candles, footprint, walls and large trades are live Binance public data. The score comes from fixed rules, not an AI model. All trades here are paper trades with pretend money: nothing is sent to an exchange, and none of this is financial advice.</footer>
+<footer>Prices, candles, footprint, walls and large trades are live Binance public data. The agents are fixed rules, not an AI model. All trades here are paper trades with pretend money: nothing is sent to an exchange, and none of this is financial advice.</footer>
 <script src="core.js"></script>
 <script>
 {
@@ -160,16 +157,6 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     $('auto').setAttribute('aria-pressed', v.paper.auto);
 
     const sc = v.score;
-    $('total').textContent = sc ? `${sign(sc.total, 0)} ${sc.total >= v.enter ? 'LONG' : sc.total <= -v.enter ? 'SHORT' : 'WAIT'}` : 'loading';
-    const bar = $('bar'), t = sc ? sc.total : 0;
-    bar.style.cssText = `width:${Math.abs(t) / 2}%;left:${t >= 0 ? 50 : 50 + t / 2}%;background:var(--${t >= 0 ? 'buy' : 'sell'})`;
-    const tile = (name, n, note) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', typeof n === 'number' ? tone(n) : '', typeof n === 'number' ? sign(n, 0) : n), el('span', 'dim', note)); return d; };
-    const w = v.paper.weights;
-    $('tiles').replaceChildren(...(sc ? [
-      tile('Order flow', sc.flow, `weight ${w.flow.toFixed(2)}`), tile('Whales and book', sc.whale, `weight ${w.whale.toFixed(2)}`),
-      tile('Structure', sc.structure, `weight ${w.structure.toFixed(2)}`), tile('Risk check', sc.block ? 'Blocked' : 'OK', sc.block || `stop ${(sc.stopPct * 100).toFixed(2)}%`),
-    ] : [el('div', 'dim', 'Needs 30 candles first.')]));
-
     walls($('bids'), v.book && v.book.bids, 'buy', v); walls($('asks'), v.book && v.book.asks, 'sell', v);
     $('booknote').textContent = v.book
       ? `Book within ${(v.book.reach * 100).toFixed(2)}% of price: ${v.book.imbalance >= 0 ? 'bids' : 'asks'} heavier by ${Math.abs(v.book.imbalance * 100).toFixed(0)}%. Updated ${time(v.book.t, true)}.` + (v.depthError ? ` Last refresh failed (${v.depthError}).` : '')
@@ -180,21 +167,18 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     }) : [el('div', 'dim', 'None seen yet.')]));
 
     const p = v.paper;
-    $('bal').textContent = `pretend balance $${p.balance.toFixed(2)}`;
-    $('pos').replaceChildren(...(p.positions.length ? p.positions.map((x) => {
-      const d = el('div', 'item'), r = el('div', 'row');
-      r.append(el('b', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol}`), el('b', tone(x.pnl), usd(x.pnl)));
-      d.append(r, el('div', 'dim', `${short(x.qty)} at ${money(x.entry)}. Stop ${money(x.sl)}, target ${money(x.tp)}`)); return d;
-    }) : [el('div', 'dim', `None open. One opens when the score passes ±${v.enter}.`)]));
     $('journal').replaceChildren(...(p.journal.length ? p.journal.map((x) => {
-      const d = el('div'), learned = Object.entries(x.learned || {}).map(([k, n]) => `${k} ${n > 0 ? '+' : '−'}5%`).join(', ');
-      d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${x.why}${learned ? '. Weights: ' + learned : ''}`)); return d;
+      const d = el('div');
+      d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${CLOSED[x.why] || x.why}`));
+      return d;
     }) : [el('div', 'dim', 'No closed paper trades yet.')]));
     $('log').replaceChildren(...v.logs.map((x) => el('div', x.kind === 'warn' ? 'warn' : '', `${time(x.t, true)} ${x.text}`)));
     bot(v); draw(); ladder();
   }
-  const WHY = { 'cooling down': 'abhi trade band hui, thora intezar', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, kal tak band' };
-  const CLOSED = { 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band' };
+  const WHY = { loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
+  const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band' };
+  const DIR = (n) => (n > 0 ? 'LONG' : n < 0 ? 'SHORT' : '–');
+  const pct = (n) => (n >= 0 ? '+' : '−') + Math.abs(n * 100).toFixed(1) + '%';
   function bot(v) {
     const s = v.stats, n = v.paper.positions.length, on = v.paper.auto, live = v.status === 'live';
     $('bot').className = live && on ? 'live' : v.status === 'offline' ? 'offline' : '';
@@ -202,9 +186,9 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     if (v.status === 'offline') line = 'Bot ruka hua hai: Binance se connection nahi';
     else if (v.status === 'stale') line = 'Bot ruka hua hai: data nahi aa raha';
     else if (live && !on) line = 'Bot pause hai: nayi trade nahi lega';
-    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : 'Bot LIVE hai, signal dhoond raha hai';
+    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : 'Bot LIVE hai, agents dekh rahe hain';
     $('botline').textContent = line;
-    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. Har second 5 coins check ho rahe hain.` : (v.logs[0] ? v.logs[0].text : '');
+    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. Agents ka agla faisla ${time(v.nextSlow)} par.` : (v.logs[0] ? v.logs[0].text : '');
     const box = (name, val, note, cls) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', cls || '', val), el('span', 'dim', note)); return d; };
     const done = s.wins + s.losses;
     $('nums').replaceChildren(
@@ -213,17 +197,15 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       box('Aaj band hui', usd(s.today), 'fees kaat kar', tone(s.today)),
       box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
     $('sigs').replaceChildren(...v.signals.map((x) => {
-      const d = el('div', 'sig'), m = el('div', 'meter'), i = el('i'), t = x.total || 0, dir = t >= 0 ? 'LONG' : 'SHORT';
-      i.style.cssText = `width:${Math.abs(t) / 2}%;left:${t >= 0 ? 50 : 50 + t / 2}%;background:var(--${t >= 0 ? 'buy' : 'sell'})`;
-      m.append(i);
-      let text = `Intezar: ${dir} ke liye ${v.enter} chahiye, abhi ${Math.abs(t).toFixed(0)}`;
-      if (x.side) text = `${x.side > 0 ? 'LONG' : 'SHORT'} trade chal rahi hai, ${usd(x.pnl)}`;
-      else if (x.total === null) text = 'data load ho raha hai';
-      else if (x.block) text = WHY[x.block] || x.block;
-      else if (Math.abs(t) >= v.enter) text = on ? `${dir} signal mila, trade le raha hai` : `${dir} signal hai, lekin bot pause hai`;
-      d.append(el('b', '', x.symbol.replace('USDT', '')), m, el('b', tone(t), x.total === null ? '–' : sign(t, 0)), el('span', x.side ? tone(x.pnl) : 'dim', text));
+      const d = el('div', 'sig'), q = x.votes;
+      const agree = q ? [q.trend, q.momentum, q.breakout].filter((n) => n === q.side).length : 0;
+      let text = 'purani candles load ho rahi hain';
+      if (q) text = `Trend ${DIR(q.trend)}, Momentum ${DIR(q.momentum)}, Breakout ${DIR(q.breakout)}`;
+      if (q && !x.side) text += x.block ? `. ${WHY[x.block] || x.block}` : on ? '' : '. Bot pause hai';
+      d.append(el('b', '', x.symbol.replace('USDT', '')), el('b', q ? tone(q.side) : 'dim', q ? `${DIR(q.side)}, ${agree}/3 agents raazi` : '…'), el('b', x.side ? tone(x.pnl) : 'dim', x.side ? usd(x.pnl) : 'trade nahi'), el('span', 'dim', text));
       return d;
     }));
+    agents(v);
     const rows = v.paper.positions.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${money(p.entry)} par li, abhi ${money(p.last)}`])
       .concat(v.paper.journal.slice(0, 8).map((j) => [time(j.t), j.side, j.symbol, j.pnl, CLOSED[j.why] || j.why]));
     $('recent').replaceChildren(...(rows.length ? rows.map(([a, side, sym, pnl, note]) => {
@@ -234,6 +216,25 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       return d;
     }) : [el('div', 'dim', 'Abhi koi trade nahi li. Signal milte hi yahan nazar aayegi.')]));
   }
+  function agents(v) {
+    const coin = v.symbol.replace('USDT', ''), me = v.signals.find((x) => x.symbol === v.symbol), q = me.votes, sc = v.score, b = v.book;
+    const row = (name, says, cls, job, k) => { const d = el('div', k ? 'agent' : 'agent first'); d.append(el('b', '', name), el('b', cls, says), el('span', 'dim', job)); return d; };
+    const vote = (n) => [q ? DIR(n) : '…', q && n ? tone(n) : 'dim'];
+    $('ahead').textContent = `Trade karne wale agents, ${coin}`;
+    $('traders').replaceChildren(
+      row('Trend agent', ...vote(q && q.trend), q ? `10 din ka average 30 din wale se ${pct(q.gap)} par hai` : 'load ho raha hai', 0),
+      row('Momentum agent', ...vote(q && q.momentum), q ? `Price 30 din pehle se ${pct(q.change)}` : 'load ho raha hai', 1),
+      row('Breakout agent', ...vote(q && q.breakout), 'Akhri dafa price 20 din ki range se kis taraf nikli', 1),
+      row('Risk agent', me.block ? 'Roka hua' : 'OK', me.block ? 'down' : 'up', me.block ? WHY[me.block] || me.block : 'Har coin par 20% raqam, udhaar (leverage) nahi, din ka nuqsan 5% par ruk jata hai', 1));
+    const mood = (n) => [n === null ? '…' : `${sign(n, 0)} ${n > 10 ? 'khareedari' : n < -10 ? 'farokht' : 'barabar'}`, n === null || Math.abs(n) <= 10 ? 'dim' : tone(n)];
+    $('watchers').replaceChildren(
+      row('Order flow agent', ...mood(sc ? sc.flow : null), 'Pichle 5 minute mein kis ne zyada zor lagaya', 0),
+      row('Whale agent', ...mood(sc ? sc.whale : null), '$50k se bari trades, pichle 5 minute', 1),
+      row('Order book agent', ...mood(b ? b.imbalance * 100 : null), 'Bid aur ask walls mein se kaun bhari hai', 1),
+      row('VWAP agent', ...mood(sc ? sc.vwap : null), 'Price 2 ghante ke average se upar ya neeche', 1),
+      row('Structure agent', ...mood(sc ? sc.structure : null), '1 minute ki candles ka chhota trend', 1));
+  }
+  $('proof').replaceChildren(...[['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']].map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
   function walls(box, rows, side, v) {
     const max = v.book ? Math.max(...v.book.bids.concat(v.book.asks).map((x) => x.usd)) : 1;
     box.replaceChildren(...(rows || []).map((x) => {

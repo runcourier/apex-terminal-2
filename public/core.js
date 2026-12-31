@@ -13,8 +13,8 @@
   ];
   const CFG = {
     whaleUsd: 50000, keep: 120, show: 60, startBalance: 10000, fee: 0.0005,
-    enter: 35, riskPct: 0.005, maxShare: 0.2, atrMult: 2, minStop: 0.003, reward: 2,
-    cooldownMs: 5 * 60e3, dayLossPct: 0.02, staleMs: 20000, firstDataMs: 10000, depthMs: 10000,
+    share: 0.2, dayLossPct: 0.05, staleMs: 20000, firstDataMs: 10000, depthMs: 10000,
+    slowMs: 4 * 3600e3, emaFast: 60, emaSlow: 180, momentum: 180, breakout: 120, // 4-hour candles: 10, 30, 30 and 20 days
   };
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const niceStep = (x) => {
@@ -22,6 +22,25 @@
     const m = x / p;
     return (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p;
   };
+  // The three agents that trade. c = closed 4-hour candles [time, high, low, close], oldest first.
+  // Same rule as the four-year test: at least two of the three must agree.
+  function slowVotes(c) {
+    if (c.length < CFG.emaSlow * 3) return null;
+    let fast = c[0][3], slow = c[0][3], brk = 0;
+    for (let i = 0; i < c.length; i++) {
+      const x = c[i][3];
+      fast += (x - fast) * (2 / (CFG.emaFast + 1));
+      slow += (x - slow) * (2 / (CFG.emaSlow + 1));
+      if (i >= CFG.breakout) {
+        let hi = -Infinity, lo = Infinity;
+        for (let k = i - CFG.breakout; k < i; k++) { if (c[k][1] > hi) hi = c[k][1]; if (c[k][2] < lo) lo = c[k][2]; }
+        if (x > hi) brk = 1; else if (x < lo) brk = -1;
+      }
+    }
+    const last = c[c.length - 1][3], then = c[c.length - 1 - CFG.momentum][3];
+    const trend = Math.sign(fast - slow), momentum = Math.sign(last / then - 1);
+    return { t: c[c.length - 1][0], trend, momentum, breakout: brk, side: Math.sign(trend + momentum + brk), gap: fast / slow - 1, change: last / then - 1 };
+  }
   const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
 
   class Engine {
@@ -31,10 +50,8 @@
       this.paper = {
         auto: s.auto !== false,
         balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance,
-        weights: Object.assign({ flow: 1, whale: 1, structure: 1 }, s.weights),
         positions: s.positions || {},
         journal: Array.isArray(s.journal) ? s.journal : [],
-        cooldown: s.cooldown || {},
       };
       this.source = null;
       this.status = 'connecting';
@@ -44,7 +61,7 @@
       this.sym = {};
       for (const x of SYMBOLS) this.sym[x] = this.blank();
     }
-    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null }; }
+    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null, slow: [], votes: null }; }
     save() { this.onSave(this.exportState()); }
     exportState() { return JSON.parse(JSON.stringify(this.paper)); }
     log(text, kind) {
@@ -61,7 +78,8 @@
       for (const x of SYMBOLS) {
         this.sym[x] = this.blank();
         const p = this.paper.positions[x];
-        if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
+        if (p && !p.v) this.close(x, p.last, 'bot updated');
+        else if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
       }
     }
 
@@ -70,6 +88,12 @@
       const m = new Map(s.candles.map((c) => [c.t, c]));
       for (const r of rows) m.set(r[0], { t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], b: +r[9] });
       s.candles = [...m.values()].sort((a, b) => a.t - b.t).slice(-CFG.keep);
+    }
+    onSlow(symbol, rows, now) {
+      const s = this.sym[symbol], m = new Map(s.slow.map((c) => [c[0], c]));
+      for (const r of rows) if (r[0] + CFG.slowMs <= now) m.set(r[0], [r[0], +r[2], +r[3], +r[4]]); // closed candles only
+      s.slow = [...m.values()].sort((a, b) => a[0] - b[0]).slice(-1000);
+      s.votes = slowVotes(s.slow);
     }
     onKline(symbol, k) {
       const s = this.sym[symbol];
@@ -104,7 +128,8 @@
         s.whales.unshift({ t: d.T, side: d.m ? 'SELL' : 'BUY', price, qty, usd });
         if (s.whales.length > 300) s.whales.length = 300;
       }
-      this.checkExit(symbol, price);
+      const pos = this.paper.positions[symbol];
+      if (pos && pos.source === this.source) pos.last = price;
     }
     onDepth(symbol, bids, asks) {
       const s = this.sym[symbol];
@@ -148,25 +173,23 @@
       let buy = 0, sell = 0;
       for (const w of s.whales) if (now - w.t < 300e3) { if (w.side === 'BUY') buy += w.usd; else sell += w.usd; }
       const big = buy + sell ? (buy - sell) / (buy + sell) : 0;
-      const imb = s.book && now - s.book.t < 60e3 ? s.book.imbalance : 0;
-      const whale = clamp(big * 50 + imb * 100, -100, 100);
+      const whale = big * 100;
 
       const ema = (n) => c.reduce((e, x, i) => (i ? e + (x.c - e) * (2 / (n + 1)) : x.c), 0);
       const atr = this.atr(symbol) || s.price * 1e-4;
       let pv = 0, vv = 0;
       for (const x of c) { pv += ((x.h + x.l + x.c) / 3) * x.v; vv += x.v; }
-      const vwap = vv ? pv / vv : s.price;
-      const structure = clamp(((ema(9) - ema(21)) / atr) * 60 + ((s.price - vwap) / atr) * 10, -100, 100);
+      const vwap = clamp(((s.price - (vv ? pv / vv : s.price)) / atr) * 20, -100, 100);
+      const structure = clamp(((ema(9) - ema(21)) / atr) * 60, -100, 100);
 
-      const w = this.paper.weights;
-      const total = (flow * w.flow + whale * w.whale + structure * w.structure) / (w.flow + w.whale + w.structure);
-      return { total, flow, whale, structure, block: this.block(symbol, now), stopPct: Math.max(CFG.atrMult * atr / s.price, CFG.minStop) };
+      return { flow, whale, structure, vwap };
     }
+    // The risk agent: reasons not to open a new trade.
     block(symbol, now) {
       const s = this.sym[symbol];
-      if (this.status !== 'live' || now - s.tradeAt > 15000) return 'no fresh data';
-      if (now - s.candles[s.candles.length - 1].t > 130e3) return 'candles are late';
-      if (now < (this.paper.cooldown[symbol] || 0)) return 'cooling down';
+      if (!s.votes) return 'loading';
+      if (this.status !== 'live' || now - s.tradeAt > 60e3) return 'no fresh data';
+      if (now - s.votes.t > 2 * CFG.slowMs + 15 * 60e3) return 'candles are late';
       const today = dayKey(now);
       const lost = this.paper.journal.reduce((t, j) => (dayKey(j.t) === today ? t + j.pnl : t), 0);
       if (lost < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
@@ -176,59 +199,39 @@
     tick() {
       const now = Date.now();
       if (this.status === 'live' && now - this.lastMsg > CFG.staleMs) this.setStatus('stale', 'Feed went quiet. New paper trades are paused.');
-      if (!this.paper.auto) return;
       for (const x of SYMBOLS) {
-        if (this.paper.positions[x]) continue;
-        const sc = this.score(x, now);
-        if (sc && !sc.block && Math.abs(sc.total) >= CFG.enter) this.open(x, sc);
+        const why = this.block(x, now), p = this.paper.positions[x];
+        if (why && why !== 'daily loss limit') continue;
+        const side = this.sym[x].votes.side;
+        if (p && p.side !== side) this.close(x, this.sym[x].price, 'agents changed');
+        if (!this.paper.positions[x] && side && this.paper.auto && !why) this.open(x, side);
       }
     }
-    open(symbol, sc) {
-      const price = this.sym[symbol].price, side = sc.total > 0 ? 1 : -1;
-      const stop = price * sc.stopPct;
-      const notional = Math.min(this.paper.balance * CFG.riskPct / (sc.stopPct + 2 * CFG.fee), this.paper.balance * CFG.maxShare);
+    equity() { return Object.values(this.paper.positions).reduce((t, p) => t + this.pnl(p, p.last), this.paper.balance); }
+    open(symbol, side) {
+      const price = this.sym[symbol].price, notional = this.equity() * CFG.share; // five coins at 20%: never more than the balance
       if (!(notional > 0)) return;
-      this.paper.positions[symbol] = {
-        side, entry: price, qty: notional / price, sl: price - side * stop, tp: price + side * stop * CFG.reward,
-        t: Date.now(), last: price, source: this.source, score: Math.round(sc.total),
-        votes: { flow: sc.flow, whale: sc.whale, structure: sc.structure },
-      };
-      this.log(`Paper ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened, score ${Math.round(sc.total)}`, side > 0 ? 'buy' : 'sell');
+      const { trend, momentum, breakout } = this.sym[symbol].votes;
+      this.paper.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, votes: { trend, momentum, breakout } };
+      this.log(`Paper ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened`, side > 0 ? 'buy' : 'sell');
       this.save();
     }
     pnl(p, price) { return p.side * (price - p.entry) * p.qty - (p.entry + price) * p.qty * CFG.fee; }
-    checkExit(symbol, price) {
-      const p = this.paper.positions[symbol];
-      if (!p || p.source !== this.source) return;
-      p.last = price;
-      if (p.side * (price - p.sl) <= 0) this.close(symbol, price, 'stop loss');
-      else if (p.side * (price - p.tp) >= 0) this.close(symbol, price, 'take profit');
-    }
     close(symbol, price, why) {
       const p = this.paper.positions[symbol];
       if (!p) return;
       delete this.paper.positions[symbol];
-      const pnl = this.pnl(p, price), w = this.paper.weights, learned = {};
-      if (why === 'stop loss' || why === 'take profit') {
-        for (const k of Object.keys(w)) {
-          const v = p.votes[k];
-          if (Math.abs(v) < 10) continue;
-          const right = (Math.sign(v) === p.side) === (pnl > 0);
-          w[k] = clamp(w[k] * (right ? 1.05 : 0.95), 0.5, 2);
-          learned[k] = right ? 5 : -5;
-        }
-      }
+      const pnl = this.pnl(p, price);
       this.paper.balance += pnl;
-      this.paper.cooldown[symbol] = Date.now() + CFG.cooldownMs;
-      this.paper.journal.unshift({ t: Date.now(), symbol, side: p.side, entry: p.entry, exit: price, pnl, why, learned });
+      this.paper.journal.unshift({ t: Date.now(), symbol, side: p.side, entry: p.entry, exit: price, pnl, why });
       if (this.paper.journal.length > 200) this.paper.journal.length = 200;
-      this.log(`Paper ${symbol} closed by ${why}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, pnl >= 0 ? 'buy' : 'sell');
+      this.log(`Paper ${symbol} closed, ${why}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, pnl >= 0 ? 'buy' : 'sell');
       this.save();
     }
     setAuto(on) { this.paper.auto = !!on; this.log(`Paper auto-trade ${on ? 'on' : 'paused'}`); this.save(); }
     reset() {
       const auto = this.paper.auto;
-      this.paper = { auto, balance: CFG.startBalance, weights: { flow: 1, whale: 1, structure: 1 }, positions: {}, journal: [], cooldown: {} };
+      this.paper = { auto, balance: CFG.startBalance, positions: {}, journal: [] };
       this.log('Paper account reset');
       this.save();
     }
@@ -245,8 +248,8 @@
     }
     signals(now) {
       return SYMBOLS.map((x) => {
-        const sc = this.score(x, now), p = this.paper.positions[x];
-        return { symbol: x, total: sc && sc.total, block: sc && sc.block, side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 };
+        const p = this.paper.positions[x];
+        return { symbol: x, votes: this.sym[x].votes, block: this.block(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 };
       });
     }
 
@@ -269,10 +272,10 @@
         trades: this.trades, stats: this.stats(now), signals: this.signals(now),
         price: s.price, prices, step: s.step, poc, pocMinutes: s.cells.size, candles: s.candles.slice(-CFG.show),
         cells: Object.fromEntries(keepT.map((t) => [t, cells[t]])),
-        book: s.book, depthError: s.depthError, whales: s.whales.slice(0, 12), score: this.score(symbol, now), enter: CFG.enter,
+        book: s.book, depthError: s.depthError, whales: s.whales.slice(0, 12), score: this.score(symbol, now), nextSlow: (Math.floor(now / CFG.slowMs) + 1) * CFG.slowMs,
         paper: {
-          auto: this.paper.auto, balance: this.paper.balance, weights: this.paper.weights, journal: this.paper.journal.slice(0, 30),
-          positions: Object.entries(this.paper.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, sl: p.sl, tp: p.tp, last: p.last, pnl: this.pnl(p, p.last) })),
+          auto: this.paper.auto, balance: this.paper.balance, journal: this.paper.journal.slice(0, 30),
+          positions: Object.entries(this.paper.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, last: p.last, pnl: this.pnl(p, p.last) })),
         },
         logs: this.logs.slice(0, 20),
       };
@@ -307,6 +310,22 @@
           for (const c of live) if (c.t >= rows[rows.length - 1][0]) engine.onKline(x, { t: c.t, o: c.o, h: c.h, l: c.l, c: c.c, v: c.v, V: c.b });
         } catch (e) { if (g === gen) engine.log(`${x}: candle history did not load (${e.message}). It will build up live.`, 'warn'); }
       }));
+    }
+    let slowAt = 0, slowBusy = false;
+    async function slow() {
+      const g = gen, src = sources[i], now = Date.now();
+      if (engine.status !== 'live' || slowBusy || now < slowAt) return;
+      slowBusy = true;
+      let ok = true;
+      await Promise.all(SYMBOLS.map(async (x) => {
+        try {
+          const rows = await json(`${src.rest}/klines?symbol=${x}&interval=4h&limit=${engine.sym[x].slow.length ? 10 : 1000}`);
+          if (g === gen) engine.onSlow(x, rows, Date.now()); else ok = false;
+        } catch (e) { ok = false; }
+      }));
+      slowBusy = false;
+      // Next look: 5 seconds after the next 4-hour close, or in 15 seconds when something failed.
+      slowAt = ok ? Math.min((Math.floor(now / CFG.slowMs) + 1) * CFG.slowMs + 5000, now + 30 * 60e3) : Date.now() + 15000;
     }
     async function depth() {
       const g = gen, src = sources[i];
@@ -363,6 +382,8 @@
           history(src, g);
           engine.lastMsg = Date.now();
           engine.setStatus('live', `Live data from ${src.name}`);
+          slowAt = 0;
+          slow();
           depth();
         }
         engine.lastMsg = Date.now();
@@ -376,6 +397,7 @@
     connect();
     const timers = [
       setInterval(depth, CFG.depthMs),
+      setInterval(slow, 2000),
       setInterval(() => {
         engine.tick();
         if (ws && engine.status === 'stale' && Date.now() - engine.lastMsg > 2 * CFG.staleMs) fail('connection went silent', true);
@@ -384,5 +406,5 @@
     return { stop() { stopped = true; gen++; timers.forEach(clearInterval); clearTimeout(retry); clearTimeout(first); if (ws) { ws.onclose = null; ws.close(); } } };
   }
 
-  return { Engine, startFeed, SYMBOLS, SOURCES, CFG, niceStep };
+  return { Engine, startFeed, slowVotes, SYMBOLS, SOURCES, CFG, niceStep };
 });
