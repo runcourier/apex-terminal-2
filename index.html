@@ -122,7 +122,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 
   const SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'];
   const SOURCES = [
-    { id: 'futures', name: 'Binance Futures', ws: 'wss://fstream.binance.com/market/stream?streams=', rest: 'https://fapi.binance.com/fapi/v1' },
+    { id: 'futures', name: 'Binance Futures', ws: 'wss://fstream.binance.com/market/stream?streams=', rest: 'https://fapi.binance.com/fapi/v1', fill: 'spot' },
     { id: 'spot', name: 'Binance Spot', ws: 'wss://data-stream.binance.vision/stream?streams=', rest: 'https://data-api.binance.vision/api/v3' },
   ];
   const CFG = {
@@ -213,8 +213,14 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       }
     }
 
-    onKlines(symbol, rows) {
+    // filled = past candles borrowed from spot: they never replace a real futures candle.
+    onKlines(symbol, rows, filled) {
       const s = this.sym[symbol];
+      if (filled) {
+        const first = Math.min(...s.candles.filter((c) => !c.f).map((c) => c.t));
+        s.candles = [...rows.filter((r) => r[0] < first).map((r) => ({ t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], b: +r[9], f: 1 })), ...s.candles.filter((c) => !c.f)].slice(-CFG.keep);
+        return;
+      }
       const m = new Map(s.candles.map((c) => [c.t, c]));
       for (const r of rows) m.set(r[0], { t: r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], b: +r[9] });
       s.candles = [...m.values()].sort((a, b) => a.t - b.t).slice(-CFG.keep);
@@ -461,7 +467,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       const prices = {};
       for (const x of SYMBOLS) prices[x] = this.sym[x].price;
       return {
-        symbol, now, status: this.status, source: this.source, sourceName: this.sourceName || '', age: this.lastMsg ? now - this.lastMsg : null,
+        symbol, now, status: this.status, source: this.source, sourceName: this.sourceName || '', filled: !!this.filled, age: this.lastMsg ? now - this.lastMsg : null,
         trades: this.trades, stats: this.stats(now), signals: this.signals(now),
         price: s.price, prices, step: s.step, poc, pocMinutes: s.cells.size, candles: s.candles.slice(-CFG.show),
         cells: Object.fromEntries(keepT.map((t) => [t, cells[t]])),
@@ -480,13 +486,15 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   }
 
   // Connects an engine to Binance. Tries futures first, then spot when futures sends nothing.
+  // Some places get the live futures stream but not futures history or order book. Then prices, trades and new candles
+  // are futures, and only the past candles and the order book come from spot, scaled to futures price and volume.
   function startFeed(engine, opts) {
     opts = opts || {};
     const sources = opts.sources || SOURCES;
     const WS = opts.WebSocket || WebSocket;
     const get = opts.fetch || ((u) => fetch(u, { signal: AbortSignal.timeout(8000) }));
+    let fill = null, day = {}, conv = {};
     let i = 0, fails = 0, ws = null, gen = 0, depthPauseUntil = 0, stopped = false, retry = null, first = null;
-    let bad = sources.map(() => false);
 
     const json = async (u) => {
       const r = await get(u);
@@ -496,9 +504,24 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       }
       return r.json();
     };
+    // How much higher the futures price is, and how much more it trades in a day, than spot.
+    async function scale(x, g) {
+      for (let n = 0; n < 40 && g === gen && !(day[x] && day[x].v > 0); n++) await new Promise((r) => setTimeout(r, 250));
+      if (g !== gen || !day[x]) throw new Error('no futures price yet');
+      const d = await json(`${fill.rest}/ticker/24hr?symbol=${x}&type=MINI`);
+      const k = { p: (engine.sym[x].price || day[x].c) / d.lastPrice, v: day[x].v / d.volume };
+      if (!(Math.abs(k.p - 1) < 0.05) || !(k.v > 0)) throw new Error('spot and futures do not match');
+      return (conv[x] = k);
+    }
+    const convert = (rows, k) => rows.map((r) => [r[0], r[1] * k.p, r[2] * k.p, r[3] * k.p, r[4] * k.p, r[5] * k.v, 0, 0, 0, r[9] * k.v]);
     async function history(src, g) {
       await Promise.all(SYMBOLS.map(async (x) => {
         try {
+          if (fill) {
+            const k = await scale(x, g), old = await json(`${fill.rest}/klines?symbol=${x}&interval=1m&limit=${CFG.keep}`);
+            if (g === gen) engine.onKlines(x, convert(old, k), true);
+            return;
+          }
           const rows = await json(`${src.rest}/klines?symbol=${x}&interval=1m&limit=${CFG.keep}`);
           if (g !== gen) return;
           // The live stream may already hold a newer copy of the last candle: keep that one.
@@ -516,7 +539,9 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       let ok = true;
       await Promise.all(SYMBOLS.map(async (x) => {
         try {
-          const rows = await json(`${src.rest}/klines?symbol=${x}&interval=4h&limit=${engine.sym[x].slow.length ? 10 : 1000}`);
+          const k = fill && await scale(x, g);
+          let rows = await json(`${(fill || src).rest}/klines?symbol=${x}&interval=4h&limit=${!fill && engine.sym[x].slow.length ? 10 : 1000}`);
+          if (k) rows = convert(rows, k);
           if (g === gen) engine.onSlow(x, rows, Date.now()); else ok = false;
         } catch (e) { ok = false; }
       }));
@@ -529,8 +554,10 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       if (engine.status !== 'live' || Date.now() < depthPauseUntil) return;
       await Promise.all(SYMBOLS.map(async (x) => {
         try {
-          const d = await json(`${src.rest}/depth?symbol=${x}&limit=1000`);
-          if (g === gen) engine.onDepth(x, d.bids, d.asks);
+          if (fill && !conv[x]) return;
+          const d = await json(`${(fill || src).rest}/depth?symbol=${x}&limit=1000`), k = fill ? engine.sym[x].price / ((+d.bids[0][0] + +d.asks[0][0]) / 2) : 1;
+          const move = (rows) => (fill ? rows.map(([p, q]) => [p * k, q]) : rows);
+          if (g === gen) engine.onDepth(x, move(d.bids), move(d.asks));
         } catch (e) { if (g === gen) engine.sym[x].depthError = e.message; }
       }));
     }
@@ -542,8 +569,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       if (old) { old.onopen = old.onmessage = old.onclose = old.onerror = null; try { old.close(); } catch (e) { /* already closed */ } }
       fails = had ? 0 : fails + 1;
       const from = sources[i].name;
-      if (bad.every(Boolean)) bad = sources.map(() => false);
-      if (!had) do { i = (i + 1) % sources.length; } while (bad[i]);
+      if (!had) i = (i + 1) % sources.length;
       engine.setStatus('offline');
       engine.log(`${from}: ${reason}. Trying ${sources[i].name}.`, 'warn');
       clearTimeout(retry);
@@ -551,21 +577,21 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     }
     async function connect() {
       const g = ++gen;
-      // Some regions get the futures stream but not futures history or order book. Then spot is the fuller feed.
-      if (!bad[i]) {
+      let borrow = null;
+      if (sources[i].fill) {
         try { await json(`${sources[i].rest}/klines?symbol=${SYMBOLS[0]}&interval=1m&limit=1`); }
         catch (e) {
           if (g !== gen) return;
-          bad[i] = true;
-          engine.log(`${sources[i].name}: history not available here (${e.message}).`, 'warn');
-          const other = sources.findIndex((x, k) => !bad[k]);
-          if (other >= 0) { i = other; connect(); return; }
+          borrow = sources.find((x) => x.id === sources[i].fill) || null;
+          engine.log(`${sources[i].name}: past candles not available here (${e.message}). Live data is futures, past candles and order book come from ${borrow ? borrow.name : 'nowhere'}.`, 'warn');
         }
         if (g !== gen) return;
       }
+      fill = borrow; day = {}; conv = {};
+      engine.filled = !!fill;
       const src = sources[i];
       let had = false;
-      const streams = SYMBOLS.map((x) => `${x.toLowerCase()}@aggTrade/${x.toLowerCase()}@kline_1m`).join('/');
+      const streams = SYMBOLS.map((x) => `${x.toLowerCase()}@aggTrade/${x.toLowerCase()}@kline_1m${fill ? `/${x.toLowerCase()}@miniTicker` : ''}`).join('/');
       try { ws = new WS(src.ws + streams); } catch (e) { fail('could not connect', false); return; }
       first = setTimeout(() => { if (g === gen && !had) fail('no data', false); }, CFG.firstDataMs);
       ws.onmessage = (ev) => {
@@ -587,6 +613,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         if (engine.status === 'stale') engine.setStatus('live', 'Feed is back');
         if (d.e === 'aggTrade') engine.onTrade(d.s, d);
         else if (d.e === 'kline') engine.onKline(d.s, d.k);
+        else if (d.e === '24hrMiniTicker') day[d.s] = { c: +d.c, v: +d.v };
       };
       ws.onerror = () => {};
       ws.onclose = () => { if (g === gen) fail(had ? 'connection dropped' : 'could not connect', had); };
@@ -637,7 +664,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     const quiet = got && Date.now() - got > 6000;
     let st = view ? view.status : 'connecting', text;
     if (quiet) { st = 'offline'; text = 'No answer from the server. Numbers below are old.'; }
-    else if (st === 'live') text = `Live, ${view.sourceName}` + (view.source === 'spot' ? ' (futures feed not reachable)' : '');
+    else if (st === 'live') text = `Live, ${view.sourceName}` + (view.source === 'spot' ? ' (futures feed not reachable)' : view.filled ? ' (past candles and order book from Spot)' : '');
     else if (st === 'stale') text = `Feed quiet for ${Math.round(view.age / 1000)}s. Numbers below are old.`;
     else if (st === 'offline') text = 'Not connected. Retrying…' + (view.price ? ' Numbers below are old.' : '');
     else text = 'Connecting to Binance…';

@@ -143,7 +143,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     const quiet = got && Date.now() - got > 6000;
     let st = view ? view.status : 'connecting', text;
     if (quiet) { st = 'offline'; text = 'No answer from the server. Numbers below are old.'; }
-    else if (st === 'live') text = `Live, ${view.sourceName}` + (view.source === 'spot' ? ' (futures feed not reachable)' : '');
+    else if (st === 'live') text = `Live, ${view.sourceName}` + (view.source === 'spot' ? ' (futures feed not reachable)' : view.filled ? ' (past candles and order book from Spot)' : '');
     else if (st === 'stale') text = `Feed quiet for ${Math.round(view.age / 1000)}s. Numbers below are old.`;
     else if (st === 'offline') text = 'Not connected. Retrying…' + (view.price ? ' Numbers below are old.' : '');
     else text = 'Connecting to Binance…';
