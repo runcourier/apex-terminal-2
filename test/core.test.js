@@ -1,5 +1,5 @@
 const test = require('node:test'), assert = require('node:assert');
-const { Engine, SOURCES, CFG, slowVotes } = require('../public/core.js');
+const { Engine, SOURCES, CFG, slowVotes, SCALP } = require('../public/core.js');
 const fixture = require('./fixture.json');
 const trade = (e, a, p, q, m) => e.onTrade('BTCUSDT', { a, p: String(p), q: String(q), m, T: Date.now() });
 // 900 closed 4-hour candles moving steadily up (dir 1) or down (dir -1)
@@ -61,4 +61,43 @@ test('stats: total is closed plus open', () => {
 test('book walls and imbalance', () => {
   const e = fresh(); e.onDepth('BTCUSDT', [['90000', '1'], ['89980', '9']], [['90001', '1'], ['90021', '1']]);
   const b = e.sym.BTCUSDT.book; assert.equal(b.bids[0].price, 89980); assert.ok(b.imbalance > 0.5);
+});
+
+// 31 quiet one-minute candles, then the one still forming
+const minutes = (e, k) => {
+  const m = Math.floor(Date.now() / 60000) * 60000;
+  e.onKlines('BTCUSDT', Array.from({ length: 31 }, (_, i) => [m - (31 - i) * 60000, 90000, 90010, 89990, 90000, 6, 0, 0, 0, 3]));
+  e.onKline('BTCUSDT', { t: m, o: 90000, h: 90100, l: 89900, c: k.c, v: k.v, V: k.b });
+  return m;
+};
+test('absorption: heavy buying with a falling price reads SHORT, and the reverse LONG', () => {
+  for (const [b, price, want] of [[90, 89950, -1], [10, 90050, 1], [90, 90050, 0], [50, 89950, 0]]) {
+    const e = fresh(), m = minutes(e, { c: price, v: 100, b }); trade(e, 1, price, 0.001, false);
+    e.sym.BTCUSDT.secs = [];
+    assert.equal(e.readInside('BTCUSDT', m + 30000).absorb, want);
+    assert.equal(e.readInside('BTCUSDT', m + 10000).absorb, 0, 'too early in the candle');
+  }
+});
+test('burst: a one-sided rush is faded; the scalp takes its target, stop and time limit', () => {
+  const go = () => { const e = fresh(); minutes(e, { c: 90000, v: 1, b: 0.5 }); trade(e, 1, 90000, 10, false); e.tick(); return e; };
+  let e = go(); assert.equal(e.scalp.positions.BTCUSDT.side, -1); assert.equal(e.scalp.positions.BTCUSDT.agent, 'Burst');
+  assert.equal(e.paper.positions.BTCUSDT, undefined, 'slow account untouched');
+  trade(e, 2, 90000 * (1 - SCALP.target) - 1, 0.001, true);
+  assert.equal(e.scalp.journal[0].why, 'take profit'); assert.ok(e.scalp.journal[0].pnl > 0);
+  const s = e.view('BTCUSDT').scalp.stats; assert.ok(Math.abs(s.gross - s.fees - s.closed) < 1e-9); assert.equal(s.wins, 1);
+  e = go(); trade(e, 2, 90000 * (1 + SCALP.stop) + 1, 0.001, true); assert.equal(e.scalp.journal[0].why, 'stop loss');
+  e = go(); e.scalp.positions.BTCUSDT.t -= SCALP.maxMs + 1; e.tick(); assert.equal(e.scalp.journal[0].why, 'time up');
+  const e2 = new Engine(go().exportState()); e2.setSource(SOURCES[0]); assert.ok(e2.scalp.positions.BTCUSDT);
+  e = go(); e.scalp.positions = {}; e.scalp.day.pnl = -600; e.tick(); assert.equal(e.scalp.positions.BTCUSDT, undefined);
+});
+test('support and resistance: touch and turn gives a trade, no turn gives none', () => {
+  const m = Math.floor(Date.now() / 60000) * 60000;
+  for (const [low, high, price, d, want] of [[89992, 90050, 90030, 5, 1], [89992, 90050, 90030, -5, 0], [90300, 90998, 90970, -5, -1], [90300, 90600, 90500, 5, 0]]) {
+    const e = fresh();
+    e.onKlines('BTCUSDT', Array.from({ length: 70 }, (_, i) => [m - (70 - i) * 60000, 90500, 91000, 90000, 90500, 600, 0, 0, 0, 300]));
+    e.onKline('BTCUSDT', { t: m, o: price, h: high, l: low, c: price, v: 10, V: 5 });
+    trade(e, 1, price, 0.001, false); e.sym.BTCUSDT.secs = [{ t: Math.floor((m + 30000) / 1000), v: 10, d }];
+    const r = e.readInside('BTCUSDT', m + 30000);
+    assert.equal(r.support, 90000); assert.equal(r.resist, 91000); assert.equal(r.level, want);
+  }
 });

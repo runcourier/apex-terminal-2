@@ -25,7 +25,7 @@ const save = (state) => {
 };
 const engine = new Engine(saved, save);
 const feed = startFeed(engine, { sources });
-setInterval(() => { if (Object.keys(engine.paper.positions).length) engine.save(); }, 10000);
+setInterval(() => { if (Object.keys(engine.paper.positions).length || Object.keys(engine.scalp.positions).length) engine.save(); }, 10000);
 
 const FILES = { '/': ['index.html', 'text/html; charset=utf-8'], '/core.js': ['core.js', 'text/javascript; charset=utf-8'] };
 const clients = new Set();

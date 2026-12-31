@@ -61,11 +61,14 @@ canvas{display:block;width:100%;height:320px;touch-action:pan-y}
 .sig span{grid-column:2/-1;font-size:13px}
 .agent{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:1px solid var(--line)}
 .agent span{grid-column:1/-1;font-size:13px}.agent.first{border-top:0}
+#modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+#modes button[aria-pressed=true]{background:#1d4ed8;border-color:#60a5fa}
 footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 </style>
 </head>
 <body>
 <section id="bot">
+  <div id="modes" role="group" aria-label="Bot"><button id="m-scalp">Scalping bot</button><button id="m-slow">Slow bot</button></div>
   <div class="row"><p id="botline" role="status">Bot connect ho raha hai…</p><span class="pretend">Paper trading, asli paisa nahi</span></div>
   <div id="botnote" class="small dim"></div>
   <div class="nums" id="nums"></div>
@@ -101,7 +104,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   <div class="col">
     <section><h2 id="ahead">Trade karne wale agents</h2><div id="traders"></div></section>
     <section><h2>Nazar rakhne wale agents</h2><p class="small dim" style="margin:0 0 8px">Ye trade nahi karte. Order flow, VWAP aur Structure ne purani data ke test mein fees ke baad nuqsan kiya. Whale aur Order book ki purani data nahi milti, is liye un ka test nahi hua.</p><div id="watchers"></div></section>
-    <section><h2>4 saal ka test</h2><p style="margin:0 0 8px">Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:</p><div class="tiles" id="proof"></div><p class="small dim" style="margin:8px 0 0">Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.</p></section>
+    <section><h2 id="prhead"></h2><p id="prtext" style="margin:0 0 8px"></p><div class="tiles" id="proof"></div><p id="prnote" class="small dim" style="margin:8px 0 0"></p></section>
     <section><h2 id="whead">Large trades ($50k and up)</h2><div id="whales" class="list"></div></section>
     <section><h2>Paper trade journal</h2><div id="journal" class="list"></div></section>
     <section><h2>System log</h2><div id="log" class="list dim"></div></section>
@@ -127,6 +130,18 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     share: 0.2, dayLossPct: 0.05, staleMs: 20000, firstDataMs: 10000, depthMs: 10000,
     slowMs: 4 * 3600e3, emaFast: 60, emaSlow: 180, momentum: 180, breakout: 120, // 4-hour candles: 10, 30, 30 and 20 days
   };
+  // Scalping: 10% of balance a trade, target 0.3%, stop 0.15%, out after 15 minutes. Same rule as the 12-day test.
+  const SCALP = { share: 0.1, target: 0.003, stop: 0.0015, maxMs: 15 * 60e3 };
+  const today = (t) => new Date(t).toDateString();
+  function account(s) {
+    s = s && typeof s === 'object' ? s : {};
+    const j = Array.isArray(s.journal) ? s.journal : [], key = today(Date.now());
+    return {
+      balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance, positions: s.positions || {}, journal: j,
+      wins: s.wins ?? j.filter((x) => x.pnl > 0).length, losses: s.losses ?? j.filter((x) => x.pnl <= 0).length, fees: s.fees || 0,
+      day: s.day || { key, pnl: j.reduce((t, x) => (today(x.t) === key ? t + x.pnl : t), 0) },
+    };
+  }
   const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
   const niceStep = (x) => {
     const p = Math.pow(10, Math.floor(Math.log10(x)));
@@ -152,18 +167,14 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     const trend = Math.sign(fast - slow), momentum = Math.sign(last / then - 1);
     return { t: c[c.length - 1][0], trend, momentum, breakout: brk, side: Math.sign(trend + momentum + brk), gap: fast / slow - 1, change: last / then - 1 };
   }
-  const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
+
 
   class Engine {
     constructor(saved, onSave) {
       this.onSave = onSave || (() => {});
       const s = saved && typeof saved === 'object' ? saved : {};
-      this.paper = {
-        auto: s.auto !== false,
-        balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance,
-        positions: s.positions || {},
-        journal: Array.isArray(s.journal) ? s.journal : [],
-      };
+      this.paper = Object.assign(account(s), { auto: s.auto !== false });
+      this.scalp = account(s.scalp);
       this.source = null;
       this.status = 'connecting';
       this.lastMsg = 0;
@@ -172,9 +183,9 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       this.sym = {};
       for (const x of SYMBOLS) this.sym[x] = this.blank();
     }
-    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null, slow: [], votes: null }; }
+    blank() { return { candles: [], cells: new Map(), step: 0, price: 0, tradeAt: 0, lastId: 0, whales: [], book: null, depthError: null, slow: [], votes: null, secs: [], inside: null }; }
     save() { this.onSave(this.exportState()); }
-    exportState() { return JSON.parse(JSON.stringify(this.paper)); }
+    exportState() { return JSON.parse(JSON.stringify(Object.assign({}, this.paper, { scalp: this.scalp }))); }
     log(text, kind) {
       this.logs.unshift({ t: Date.now(), text, kind: kind || 'info' });
       if (this.logs.length > 40) this.logs.length = 40;
@@ -191,6 +202,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         const p = this.paper.positions[x];
         if (p && !p.v) this.close(x, p.last, 'bot updated');
         else if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
+        const q = this.scalp.positions[x];
+        if (q && q.source !== src.id) this.close(x, q.last, 'feed changed', this.scalp);
       }
     }
 
@@ -241,6 +254,17 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       }
       const pos = this.paper.positions[symbol];
       if (pos && pos.source === this.source) pos.last = price;
+      const sec = Math.floor(d.T / 1000);
+      let b = s.secs[s.secs.length - 1];
+      if (!b || b.t < sec) { b = { t: sec, v: 0, d: 0 }; s.secs.push(b); if (s.secs.length > 20) s.secs.shift(); }
+      b.v += qty; b.d += d.m ? -qty : qty;
+      const q = this.scalp.positions[symbol];
+      if (q && q.source === this.source) {
+        q.last = price;
+        const move = q.side * (price / q.entry - 1);
+        if (move <= -SCALP.stop) this.close(symbol, price, 'stop loss', this.scalp);
+        else if (move >= SCALP.target) this.close(symbol, price, 'take profit', this.scalp);
+      }
     }
     onDepth(symbol, bids, asks) {
       const s = this.sym[symbol];
@@ -295,21 +319,63 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 
       return { flow, whale, structure, vwap };
     }
+    // What is happening inside the candle that is still forming.
+    readInside(symbol, now) {
+      const s = this.sym[symbol], c = s.candles, k = c[c.length - 1];
+      if (c.length < 31 || !s.price || now - k.t > 61e3 + 5000) return null;
+      const sec = clamp((now - k.t) / 1000, 1, 60);
+      const avg = c.slice(-31, -1).reduce((t, x) => t + x.v, 0) / 1800; // normal volume per second, last 30 minutes
+      if (!(avg > 0)) return null;
+      const from = Math.floor(now / 1000) - 10, ten = s.secs.filter((x) => x.t > from);
+      const v10 = ten.reduce((t, x) => t + x.v, 0), d10 = ten.reduce((t, x) => t + x.d, 0);
+      const ratio = k.v ? (2 * k.b - k.v) / k.v : 0, pace = k.v / (avg * sec), r10 = v10 ? d10 / v10 : 0, burst = v10 / (avg * 10);
+      const move = Math.sign(s.price - k.o), x = s.price;
+      // Support and resistance: lowest and highest price of the last hour, leaving out the last 3 minutes.
+      const hour = c.length >= 64 ? c.slice(-64, -4) : null;
+      const support = hour && Math.min(...hour.map((m) => m.l)), resist = hour && Math.max(...hour.map((m) => m.h));
+      let level = 0;
+      if (hour && k.l <= support * 1.0003 && x > support && x < support * 1.001 && r10 > 0.3) level = 1;
+      else if (hour && k.h >= resist * 0.9997 && x < resist && x > resist * 0.999 && r10 < -0.3) level = -1;
+      return {
+        sec, ratio, pace, r10, burst, change: s.price / k.o - 1, support, resist,
+        level, // price touched the level and turned back with the last 10 seconds of trading
+        // Heavy buying that cannot lift the price: sellers are absorbing it, so go against it. Same the other way round.
+        absorb: sec >= 15 && Math.abs(ratio) > 0.4 && pace > 1.5 && move && move === -Math.sign(ratio) ? move : 0,
+        // A sudden one-sided rush in the last 10 seconds tends to give a little back.
+        fade: burst > 5 && Math.abs(r10) > 0.6 ? -Math.sign(r10) : 0,
+      };
+    }
+    scalpBlock(symbol, now) {
+      const s = this.sym[symbol];
+      if (this.status !== 'live' || now - s.tradeAt > 15e3) return 'no fresh data';
+      if (!s.inside) return 'loading';
+      if (this.dayPnl(this.scalp, now) < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
+      return null;
+    }
+    dayPnl(a, now) { return a.day.key === today(now) ? a.day.pnl : 0; }
     // The risk agent: reasons not to open a new trade.
     block(symbol, now) {
       const s = this.sym[symbol];
       if (!s.votes) return 'loading';
       if (this.status !== 'live' || now - s.tradeAt > 60e3) return 'no fresh data';
       if (now - s.votes.t > 2 * CFG.slowMs + 15 * 60e3) return 'candles are late';
-      const today = dayKey(now);
-      const lost = this.paper.journal.reduce((t, j) => (dayKey(j.t) === today ? t + j.pnl : t), 0);
-      if (lost < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
+      if (this.dayPnl(this.paper, now) < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
       return null;
     }
 
     tick() {
       const now = Date.now();
       if (this.status === 'live' && now - this.lastMsg > CFG.staleMs) this.setStatus('stale', 'Feed went quiet. New paper trades are paused.');
+      for (const x of SYMBOLS) {
+        const s = this.sym[x];
+        s.inside = this.readInside(x, now);
+        const no = this.scalpBlock(x, now), q = this.scalp.positions[x];
+        if (q && no !== 'no fresh data' && now - q.t > SCALP.maxMs) this.close(x, s.price, 'time up', this.scalp);
+        else if (!q && !no && this.paper.auto) {
+          const i = s.inside, go = i.absorb || i.fade || i.level;
+          if (go) this.open(x, go, this.scalp, i.absorb ? 'Absorption' : i.fade ? 'Burst' : 'Support/Resistance');
+        }
+      }
       for (const x of SYMBOLS) {
         const why = this.block(x, now), p = this.paper.positions[x];
         if (why && why !== 'daily loss limit') continue;
@@ -318,45 +384,46 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         if (!this.paper.positions[x] && side && this.paper.auto && !why) this.open(x, side);
       }
     }
-    equity() { return Object.values(this.paper.positions).reduce((t, p) => t + this.pnl(p, p.last), this.paper.balance); }
-    open(symbol, side) {
-      const price = this.sym[symbol].price, notional = this.equity() * CFG.share; // five coins at 20%: never more than the balance
+    equity(a) { return Object.values(a.positions).reduce((t, p) => t + this.pnl(p, p.last), a.balance); }
+    open(symbol, side, a, agent) {
+      a = a || this.paper;
+      const price = this.sym[symbol].price, notional = this.equity(a) * (a === this.scalp ? SCALP.share : CFG.share); // all coins together never pass the balance
       if (!(notional > 0)) return;
-      const { trend, momentum, breakout } = this.sym[symbol].votes;
-      this.paper.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, votes: { trend, momentum, breakout } };
-      this.log(`Paper ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened`, side > 0 ? 'buy' : 'sell');
+      a.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, agent };
+      this.log(`${a === this.scalp ? 'Scalp' : 'Slow'} ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened${agent ? ', ' + agent : ''}`, side > 0 ? 'buy' : 'sell');
       this.save();
     }
     pnl(p, price) { return p.side * (price - p.entry) * p.qty - (p.entry + price) * p.qty * CFG.fee; }
-    close(symbol, price, why) {
-      const p = this.paper.positions[symbol];
+    close(symbol, price, why, a) {
+      a = a || this.paper;
+      const p = a.positions[symbol], now = Date.now();
       if (!p) return;
-      delete this.paper.positions[symbol];
+      delete a.positions[symbol];
       const pnl = this.pnl(p, price);
-      this.paper.balance += pnl;
-      this.paper.journal.unshift({ t: Date.now(), symbol, side: p.side, entry: p.entry, exit: price, pnl, why });
-      if (this.paper.journal.length > 200) this.paper.journal.length = 200;
-      this.log(`Paper ${symbol} closed, ${why}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, pnl >= 0 ? 'buy' : 'sell');
+      a.balance += pnl;
+      a.fees += (p.entry + price) * p.qty * CFG.fee;
+      if (pnl > 0) a.wins++; else a.losses++;
+      a.day = { key: today(now), pnl: this.dayPnl(a, now) + pnl };
+      a.journal.unshift({ t: now, symbol, side: p.side, entry: p.entry, exit: price, pnl, why, secs: Math.round((now - p.t) / 1000), agent: p.agent });
+      if (a.journal.length > 200) a.journal.length = 200;
+      this.log(`${a === this.scalp ? 'Scalp' : 'Slow'} ${symbol} closed, ${why}: ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}`, pnl >= 0 ? 'buy' : 'sell');
       this.save();
     }
     setAuto(on) { this.paper.auto = !!on; this.log(`Paper auto-trade ${on ? 'on' : 'paused'}`); this.save(); }
     reset() {
       const auto = this.paper.auto;
-      this.paper = { auto, balance: CFG.startBalance, positions: {}, journal: [] };
+      this.paper = Object.assign(account(), { auto });
+      this.scalp = account();
       this.log('Paper account reset');
       this.save();
     }
 
-    stats(now) {
-      const j = this.paper.journal, today = new Date(now).toDateString();
-      const open = Object.values(this.paper.positions).reduce((t, p) => t + this.pnl(p, p.last), 0);
-      const closed = this.paper.balance - CFG.startBalance;
-      return {
-        start: CFG.startBalance, open, closed, total: closed + open,
-        today: j.reduce((t, x) => (new Date(x.t).toDateString() === today ? t + x.pnl : t), 0),
-        wins: j.filter((x) => x.pnl > 0).length, losses: j.filter((x) => x.pnl <= 0).length,
-      };
+    stats(now, a) {
+      a = a || this.paper;
+      const open = Object.values(a.positions).reduce((t, p) => t + this.pnl(p, p.last), 0), closed = a.balance - CFG.startBalance;
+      return { start: CFG.startBalance, open, closed, total: closed + open, today: this.dayPnl(a, now), wins: a.wins, losses: a.losses, fees: a.fees, gross: closed + a.fees };
     }
+    positions(a) { return Object.entries(a.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, last: p.last, t: p.t, agent: p.agent, pnl: this.pnl(p, p.last) })); }
     signals(now) {
       return SYMBOLS.map((x) => {
         const p = this.paper.positions[x];
@@ -386,7 +453,11 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         book: s.book, depthError: s.depthError, whales: s.whales.slice(0, 12), score: this.score(symbol, now), nextSlow: (Math.floor(now / CFG.slowMs) + 1) * CFG.slowMs,
         paper: {
           auto: this.paper.auto, balance: this.paper.balance, journal: this.paper.journal.slice(0, 30),
-          positions: Object.entries(this.paper.positions).map(([x, p]) => ({ symbol: x, side: p.side, entry: p.entry, qty: p.qty, last: p.last, pnl: this.pnl(p, p.last) })),
+          positions: this.positions(this.paper),
+        },
+        scalp: {
+          stats: this.stats(now, this.scalp), positions: this.positions(this.scalp), journal: this.scalp.journal.slice(0, 30), rule: SCALP,
+          signals: SYMBOLS.map((x) => { const p = this.scalp.positions[x]; return { symbol: x, inside: this.sym[x].inside, block: this.scalpBlock(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 }; }),
         },
         logs: this.logs.slice(0, 20),
       };
@@ -517,7 +588,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     return { stop() { stopped = true; gen++; timers.forEach(clearInterval); clearTimeout(retry); clearTimeout(first); if (ws) { ws.onclose = null; ws.close(); } } };
   }
 
-  return { Engine, startFeed, slowVotes, SYMBOLS, SOURCES, CFG, niceStep };
+  return { Engine, startFeed, slowVotes, SCALP, SYMBOLS, SOURCES, CFG, niceStep };
 });
 </script>
 <script>
@@ -527,6 +598,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
   const { SYMBOLS, Engine, startFeed } = window.Apex;
   let symbol = SYMBOLS.includes(store.get('apex-symbol')) ? store.get('apex-symbol') : SYMBOLS[0];
+  let mode = store.get('apex-mode') === 'slow' ? 'slow' : 'scalp';
   let view = null, got = 0, picked = null, pin = '', resend = null, act = () => {}, pick = () => {};
 
   const digits = (p) => (p >= 1000 ? 1 : p >= 10 ? 2 : 4);
@@ -577,8 +649,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       const d = el('div', 'row'); d.append(el('span', 'dim', time(x.t, true)), el('b', x.side === 'BUY' ? 'up' : 'down', x.side), el('span', '', money(x.price)), el('span', '', '$' + short(x.usd))); return d;
     }) : [el('div', 'dim', 'None seen yet.')]));
 
-    const p = v.paper;
-    $('journal').replaceChildren(...(p.journal.length ? p.journal.map((x) => {
+    const jr = mode === 'scalp' ? v.scalp.journal : v.paper.journal;
+    $('journal').replaceChildren(...(jr.length ? jr.map((x) => {
       const d = el('div');
       d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${CLOSED[x.why] || x.why}`));
       return d;
@@ -587,27 +659,52 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     bot(v); draw(); ladder();
   }
   const WHY = { loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
-  const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band' };
+  const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band', 'time up': '15 minute poore, band' };
   const DIR = (n) => (n > 0 ? 'LONG' : n < 0 ? 'SHORT' : '–');
   const pct = (n) => (n >= 0 ? '+' : '−') + Math.abs(n * 100).toFixed(1) + '%';
+  for (const m of ['scalp', 'slow']) $('m-' + m).onclick = () => { mode = m; store.set('apex-mode', m); markMode(); if (view) render(view); };
+  function markMode() {
+    for (const m of ['scalp', 'slow']) $('m-' + m).setAttribute('aria-pressed', m === mode);
+    const sc = mode === 'scalp';
+    $('prhead').textContent = sc ? '12 din ka scalping test' : '4 saal ka test';
+    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. Support/Resistance samait 16 tareeqe, har aik 6 target aur stop ke saath:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
+    $('prnote').textContent = sc ? 'Koi bhi scalping tareeqa fees poori nahi kar saka. Is bot se paper par bhi nuqsan ki umeed rakhein.' : 'Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.';
+    $('proof').replaceChildren(...(sc
+      ? [['Har trade ki kamai', '0.003% se 0.013%', 'is bot ki, fees se pehle'], ['Har trade ki fees', '0.10%', 'lene aur band karne ki'], ['Jeet', '39% se 44%', 'target 0.3%, stop 0.15%'], ['Fees ke baad paas', '0 / 96', 'tareeqe aur target mila kar']]
+      : [['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']]
+    ).map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
+  }
   function bot(v) {
-    const s = v.stats, n = v.paper.positions.length, on = v.paper.auto, live = v.status === 'live';
+    const scalp = mode === 'scalp', s = scalp ? v.scalp.stats : v.stats, held = scalp ? v.scalp.positions : v.paper.positions, n = held.length, on = v.paper.auto, live = v.status === 'live';
     $('bot').className = live && on ? 'live' : v.status === 'offline' ? 'offline' : '';
     let line = 'Bot connect ho raha hai…';
     if (v.status === 'offline') line = 'Bot ruka hua hai: Binance se connection nahi';
     else if (v.status === 'stale') line = 'Bot ruka hua hai: data nahi aa raha';
     else if (live && !on) line = 'Bot pause hai: nayi trade nahi lega';
-    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : 'Bot LIVE hai, agents dekh rahe hain';
+    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : (scalp ? 'Bot LIVE hai, candle ke andar dekh raha hai' : 'Bot LIVE hai, agents dekh rahe hain');
     $('botline').textContent = line;
-    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. Agents ka agla faisla ${time(v.nextSlow)} par.` : (v.logs[0] ? v.logs[0].text : '');
+    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. ${scalp ? 'Har second faisla ho raha hai.' : `Agents ka agla faisla ${time(v.nextSlow)} par.`}` : (v.logs[0] ? v.logs[0].text : '');
     const box = (name, val, note, cls) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', cls || '', val), el('span', 'dim', note)); return d; };
     const done = s.wins + s.losses;
-    $('nums').replaceChildren(
+    if (scalp) $('nums').replaceChildren(
+      box('Kul profit', usd(s.total), 'fees kaat kar', tone(s.total)),
+      box('Fees se pehle', usd(s.gross), `${done} trades band`, tone(s.gross)),
+      box('Fees di', '$' + s.fees.toFixed(2), 'band trades par', ''),
+      box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
+    else $('nums').replaceChildren(
       box('Kul profit', usd(s.total), `$${s.start.toLocaleString('en-US')} se shuru`, tone(s.total)),
       box('Khuli trades', usd(s.open), `${n} chal rahi, fees shamil`, tone(s.open)),
       box('Aaj band hui', usd(s.today), 'fees kaat kar', tone(s.today)),
       box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
-    $('sigs').replaceChildren(...v.signals.map((x) => {
+    if (scalp) $('sigs').replaceChildren(...v.scalp.signals.map((x) => {
+      const d = el('div', 'sig'), q = x.inside, go = q ? q.absorb || q.fade || q.level : 0;
+      const buy = q ? Math.round((q.ratio + 1) * 50) : 0;
+      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal` : 'signal ka intezar';
+      d.append(el('b', '', x.symbol.replace('USDT', '')), el('b', x.side ? tone(x.side) : 'dim', what), el('b', x.side ? tone(x.pnl) : 'dim', x.side ? usd(x.pnl) : ''),
+        el('span', 'dim', q ? `Is candle mein khareedar ${buy}%, farokht ${100 - buy}%, volume ${q.pace.toFixed(1)}x, price ${q.change >= 0 ? '+' : '−'}${Math.abs(q.change * 100).toFixed(2)}%` : 'candles load ho rahi hain'));
+      return d;
+    }));
+    else $('sigs').replaceChildren(...v.signals.map((x) => {
       const d = el('div', 'sig'), q = x.votes;
       const agree = q ? [q.trend, q.momentum, q.breakout].filter((n) => n === q.side).length : 0;
       let text = 'purani candles load ho rahi hain';
@@ -617,8 +714,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       return d;
     }));
     agents(v);
-    const rows = v.paper.positions.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${money(p.entry)} par li, abhi ${money(p.last)}`])
-      .concat(v.paper.journal.slice(0, 8).map((j) => [time(j.t), j.side, j.symbol, j.pnl, CLOSED[j.why] || j.why]));
+    const rows = held.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${p.agent ? p.agent + ' agent, ' : ''}${money(p.entry)} par li, abhi ${money(p.last)}`])
+      .concat((scalp ? v.scalp : v.paper).journal.slice(0, 10).map((j) => [time(j.t), j.side, j.symbol, j.pnl, `${j.agent ? j.agent + ' agent, ' : ''}${CLOSED[j.why] || j.why}${scalp && j.secs !== undefined ? `, ${j.secs} second mein` : ''}`]));
     $('recent').replaceChildren(...(rows.length ? rows.map(([a, side, sym, pnl, note]) => {
       const d = el('div', 'item'), r = el('div', 'row');
       d.style.margin = 0;
@@ -632,7 +729,14 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     const row = (name, says, cls, job, k) => { const d = el('div', k ? 'agent' : 'agent first'); d.append(el('b', '', name), el('b', cls, says), el('span', 'dim', job)); return d; };
     const vote = (n) => [q ? DIR(n) : '…', q && n ? tone(n) : 'dim'];
     $('ahead').textContent = `Trade karne wale agents, ${coin}`;
-    $('traders').replaceChildren(
+    const sx = v.scalp.signals.find((x) => x.symbol === v.symbol), i = sx.inside;
+    if (mode === 'scalp') $('traders').replaceChildren(
+      row('Absorption agent', i ? (i.absorb ? DIR(i.absorb) : 'intezar') : '…', i && i.absorb ? tone(i.absorb) : 'dim', i ? `Bara zor lage lekin price na hile to ulti taraf trade. Abhi khareedar ${Math.round((i.ratio + 1) * 50)}%, volume ${i.pace.toFixed(1)}x` : 'load ho raha hai', 0),
+      row('Burst agent', i ? (i.fade ? DIR(i.fade) : 'intezar') : '…', i && i.fade ? tone(i.fade) : 'dim', i ? `10 second mein achanak rush aaye to ulti taraf trade. Abhi rush ${i.burst.toFixed(1)}x, chahiye 5x` : 'load ho raha hai', 1),
+      row('Support/Resistance agent', i ? (i.level ? DIR(i.level) : 'intezar') : '…', i && i.level ? tone(i.level) : 'dim', i && i.support ? `Level ko choo kar price palte to trade. Support ${money(i.support)}, resistance ${money(i.resist)} (pichla 1 ghanta)` : 'load ho raha hai', 1),
+      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar', 1),
+      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi, din ka nuqsan 5% par ruk jata hai', 1));
+    else $('traders').replaceChildren(
       row('Trend agent', ...vote(q && q.trend), q ? `10 din ka average 30 din wale se ${pct(q.gap)} par hai` : 'load ho raha hai', 0),
       row('Momentum agent', ...vote(q && q.momentum), q ? `Price 30 din pehle se ${pct(q.change)}` : 'load ho raha hai', 1),
       row('Breakout agent', ...vote(q && q.breakout), 'Akhri dafa price 20 din ki range se kis taraf nikli', 1),
@@ -645,7 +749,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       row('VWAP agent', ...mood(sc ? sc.vwap : null), 'Price 2 ghante ke average se upar ya neeche', 1),
       row('Structure agent', ...mood(sc ? sc.structure : null), '1 minute ki candles ka chhota trend', 1));
   }
-  $('proof').replaceChildren(...[['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']].map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
+  markMode();
   function walls(box, rows, side, v) {
     const max = v.book ? Math.max(...v.book.bids.concat(v.book.asks).map((x) => x.usd)) : 1;
     box.replaceChildren(...(rows || []).map((x) => {
@@ -725,7 +829,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     startFeed(engine, window.APEX_SOURCES ? { sources: window.APEX_SOURCES } : {});
     const show = () => render(engine.view(symbol));
     setInterval(show, 500); pick = show; show();
-    setInterval(() => { if (Object.keys(engine.paper.positions).length) engine.save(); }, 10000);
+    setInterval(() => { if (Object.keys(engine.paper.positions).length || Object.keys(engine.scalp.positions).length) engine.save(); }, 10000);
     act = (what) => { if (what === 'reset') engine.reset(); else engine.setAuto(what === 'auto/on'); show(); };
     $('mode').textContent = 'Runs in this browser while the page is open';
   }

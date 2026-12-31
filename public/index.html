@@ -61,11 +61,14 @@ canvas{display:block;width:100%;height:320px;touch-action:pan-y}
 .sig span{grid-column:2/-1;font-size:13px}
 .agent{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;padding:9px 0;border-top:1px solid var(--line)}
 .agent span{grid-column:1/-1;font-size:13px}.agent.first{border-top:0}
+#modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}
+#modes button[aria-pressed=true]{background:#1d4ed8;border-color:#60a5fa}
 footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 </style>
 </head>
 <body>
 <section id="bot">
+  <div id="modes" role="group" aria-label="Bot"><button id="m-scalp">Scalping bot</button><button id="m-slow">Slow bot</button></div>
   <div class="row"><p id="botline" role="status">Bot connect ho raha hai…</p><span class="pretend">Paper trading, asli paisa nahi</span></div>
   <div id="botnote" class="small dim"></div>
   <div class="nums" id="nums"></div>
@@ -101,7 +104,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   <div class="col">
     <section><h2 id="ahead">Trade karne wale agents</h2><div id="traders"></div></section>
     <section><h2>Nazar rakhne wale agents</h2><p class="small dim" style="margin:0 0 8px">Ye trade nahi karte. Order flow, VWAP aur Structure ne purani data ke test mein fees ke baad nuqsan kiya. Whale aur Order book ki purani data nahi milti, is liye un ka test nahi hua.</p><div id="watchers"></div></section>
-    <section><h2>4 saal ka test</h2><p style="margin:0 0 8px">Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:</p><div class="tiles" id="proof"></div><p class="small dim" style="margin:8px 0 0">Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.</p></section>
+    <section><h2 id="prhead"></h2><p id="prtext" style="margin:0 0 8px"></p><div class="tiles" id="proof"></div><p id="prnote" class="small dim" style="margin:8px 0 0"></p></section>
     <section><h2 id="whead">Large trades ($50k and up)</h2><div id="whales" class="list"></div></section>
     <section><h2>Paper trade journal</h2><div id="journal" class="list"></div></section>
     <section><h2>System log</h2><div id="log" class="list dim"></div></section>
@@ -116,6 +119,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
   const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } } };
   const { SYMBOLS, Engine, startFeed } = window.Apex;
   let symbol = SYMBOLS.includes(store.get('apex-symbol')) ? store.get('apex-symbol') : SYMBOLS[0];
+  let mode = store.get('apex-mode') === 'slow' ? 'slow' : 'scalp';
   let view = null, got = 0, picked = null, pin = '', resend = null, act = () => {}, pick = () => {};
 
   const digits = (p) => (p >= 1000 ? 1 : p >= 10 ? 2 : 4);
@@ -166,8 +170,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       const d = el('div', 'row'); d.append(el('span', 'dim', time(x.t, true)), el('b', x.side === 'BUY' ? 'up' : 'down', x.side), el('span', '', money(x.price)), el('span', '', '$' + short(x.usd))); return d;
     }) : [el('div', 'dim', 'None seen yet.')]));
 
-    const p = v.paper;
-    $('journal').replaceChildren(...(p.journal.length ? p.journal.map((x) => {
+    const jr = mode === 'scalp' ? v.scalp.journal : v.paper.journal;
+    $('journal').replaceChildren(...(jr.length ? jr.map((x) => {
       const d = el('div');
       d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${CLOSED[x.why] || x.why}`));
       return d;
@@ -176,27 +180,52 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     bot(v); draw(); ladder();
   }
   const WHY = { loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
-  const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band' };
+  const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band', 'time up': '15 minute poore, band' };
   const DIR = (n) => (n > 0 ? 'LONG' : n < 0 ? 'SHORT' : '–');
   const pct = (n) => (n >= 0 ? '+' : '−') + Math.abs(n * 100).toFixed(1) + '%';
+  for (const m of ['scalp', 'slow']) $('m-' + m).onclick = () => { mode = m; store.set('apex-mode', m); markMode(); if (view) render(view); };
+  function markMode() {
+    for (const m of ['scalp', 'slow']) $('m-' + m).setAttribute('aria-pressed', m === mode);
+    const sc = mode === 'scalp';
+    $('prhead').textContent = sc ? '12 din ka scalping test' : '4 saal ka test';
+    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. Support/Resistance samait 16 tareeqe, har aik 6 target aur stop ke saath:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
+    $('prnote').textContent = sc ? 'Koi bhi scalping tareeqa fees poori nahi kar saka. Is bot se paper par bhi nuqsan ki umeed rakhein.' : 'Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.';
+    $('proof').replaceChildren(...(sc
+      ? [['Har trade ki kamai', '0.003% se 0.013%', 'is bot ki, fees se pehle'], ['Har trade ki fees', '0.10%', 'lene aur band karne ki'], ['Jeet', '39% se 44%', 'target 0.3%, stop 0.15%'], ['Fees ke baad paas', '0 / 96', 'tareeqe aur target mila kar']]
+      : [['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']]
+    ).map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
+  }
   function bot(v) {
-    const s = v.stats, n = v.paper.positions.length, on = v.paper.auto, live = v.status === 'live';
+    const scalp = mode === 'scalp', s = scalp ? v.scalp.stats : v.stats, held = scalp ? v.scalp.positions : v.paper.positions, n = held.length, on = v.paper.auto, live = v.status === 'live';
     $('bot').className = live && on ? 'live' : v.status === 'offline' ? 'offline' : '';
     let line = 'Bot connect ho raha hai…';
     if (v.status === 'offline') line = 'Bot ruka hua hai: Binance se connection nahi';
     else if (v.status === 'stale') line = 'Bot ruka hua hai: data nahi aa raha';
     else if (live && !on) line = 'Bot pause hai: nayi trade nahi lega';
-    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : 'Bot LIVE hai, agents dekh rahe hain';
+    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : (scalp ? 'Bot LIVE hai, candle ke andar dekh raha hai' : 'Bot LIVE hai, agents dekh rahe hain');
     $('botline').textContent = line;
-    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. Agents ka agla faisla ${time(v.nextSlow)} par.` : (v.logs[0] ? v.logs[0].text : '');
+    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. ${scalp ? 'Har second faisla ho raha hai.' : `Agents ka agla faisla ${time(v.nextSlow)} par.`}` : (v.logs[0] ? v.logs[0].text : '');
     const box = (name, val, note, cls) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', cls || '', val), el('span', 'dim', note)); return d; };
     const done = s.wins + s.losses;
-    $('nums').replaceChildren(
+    if (scalp) $('nums').replaceChildren(
+      box('Kul profit', usd(s.total), 'fees kaat kar', tone(s.total)),
+      box('Fees se pehle', usd(s.gross), `${done} trades band`, tone(s.gross)),
+      box('Fees di', '$' + s.fees.toFixed(2), 'band trades par', ''),
+      box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
+    else $('nums').replaceChildren(
       box('Kul profit', usd(s.total), `$${s.start.toLocaleString('en-US')} se shuru`, tone(s.total)),
       box('Khuli trades', usd(s.open), `${n} chal rahi, fees shamil`, tone(s.open)),
       box('Aaj band hui', usd(s.today), 'fees kaat kar', tone(s.today)),
       box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
-    $('sigs').replaceChildren(...v.signals.map((x) => {
+    if (scalp) $('sigs').replaceChildren(...v.scalp.signals.map((x) => {
+      const d = el('div', 'sig'), q = x.inside, go = q ? q.absorb || q.fade || q.level : 0;
+      const buy = q ? Math.round((q.ratio + 1) * 50) : 0;
+      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal` : 'signal ka intezar';
+      d.append(el('b', '', x.symbol.replace('USDT', '')), el('b', x.side ? tone(x.side) : 'dim', what), el('b', x.side ? tone(x.pnl) : 'dim', x.side ? usd(x.pnl) : ''),
+        el('span', 'dim', q ? `Is candle mein khareedar ${buy}%, farokht ${100 - buy}%, volume ${q.pace.toFixed(1)}x, price ${q.change >= 0 ? '+' : '−'}${Math.abs(q.change * 100).toFixed(2)}%` : 'candles load ho rahi hain'));
+      return d;
+    }));
+    else $('sigs').replaceChildren(...v.signals.map((x) => {
       const d = el('div', 'sig'), q = x.votes;
       const agree = q ? [q.trend, q.momentum, q.breakout].filter((n) => n === q.side).length : 0;
       let text = 'purani candles load ho rahi hain';
@@ -206,8 +235,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       return d;
     }));
     agents(v);
-    const rows = v.paper.positions.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${money(p.entry)} par li, abhi ${money(p.last)}`])
-      .concat(v.paper.journal.slice(0, 8).map((j) => [time(j.t), j.side, j.symbol, j.pnl, CLOSED[j.why] || j.why]));
+    const rows = held.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${p.agent ? p.agent + ' agent, ' : ''}${money(p.entry)} par li, abhi ${money(p.last)}`])
+      .concat((scalp ? v.scalp : v.paper).journal.slice(0, 10).map((j) => [time(j.t), j.side, j.symbol, j.pnl, `${j.agent ? j.agent + ' agent, ' : ''}${CLOSED[j.why] || j.why}${scalp && j.secs !== undefined ? `, ${j.secs} second mein` : ''}`]));
     $('recent').replaceChildren(...(rows.length ? rows.map(([a, side, sym, pnl, note]) => {
       const d = el('div', 'item'), r = el('div', 'row');
       d.style.margin = 0;
@@ -221,7 +250,14 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     const row = (name, says, cls, job, k) => { const d = el('div', k ? 'agent' : 'agent first'); d.append(el('b', '', name), el('b', cls, says), el('span', 'dim', job)); return d; };
     const vote = (n) => [q ? DIR(n) : '…', q && n ? tone(n) : 'dim'];
     $('ahead').textContent = `Trade karne wale agents, ${coin}`;
-    $('traders').replaceChildren(
+    const sx = v.scalp.signals.find((x) => x.symbol === v.symbol), i = sx.inside;
+    if (mode === 'scalp') $('traders').replaceChildren(
+      row('Absorption agent', i ? (i.absorb ? DIR(i.absorb) : 'intezar') : '…', i && i.absorb ? tone(i.absorb) : 'dim', i ? `Bara zor lage lekin price na hile to ulti taraf trade. Abhi khareedar ${Math.round((i.ratio + 1) * 50)}%, volume ${i.pace.toFixed(1)}x` : 'load ho raha hai', 0),
+      row('Burst agent', i ? (i.fade ? DIR(i.fade) : 'intezar') : '…', i && i.fade ? tone(i.fade) : 'dim', i ? `10 second mein achanak rush aaye to ulti taraf trade. Abhi rush ${i.burst.toFixed(1)}x, chahiye 5x` : 'load ho raha hai', 1),
+      row('Support/Resistance agent', i ? (i.level ? DIR(i.level) : 'intezar') : '…', i && i.level ? tone(i.level) : 'dim', i && i.support ? `Level ko choo kar price palte to trade. Support ${money(i.support)}, resistance ${money(i.resist)} (pichla 1 ghanta)` : 'load ho raha hai', 1),
+      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar', 1),
+      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi, din ka nuqsan 5% par ruk jata hai', 1));
+    else $('traders').replaceChildren(
       row('Trend agent', ...vote(q && q.trend), q ? `10 din ka average 30 din wale se ${pct(q.gap)} par hai` : 'load ho raha hai', 0),
       row('Momentum agent', ...vote(q && q.momentum), q ? `Price 30 din pehle se ${pct(q.change)}` : 'load ho raha hai', 1),
       row('Breakout agent', ...vote(q && q.breakout), 'Akhri dafa price 20 din ki range se kis taraf nikli', 1),
@@ -234,7 +270,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       row('VWAP agent', ...mood(sc ? sc.vwap : null), 'Price 2 ghante ke average se upar ya neeche', 1),
       row('Structure agent', ...mood(sc ? sc.structure : null), '1 minute ki candles ka chhota trend', 1));
   }
-  $('proof').replaceChildren(...[['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']].map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
+  markMode();
   function walls(box, rows, side, v) {
     const max = v.book ? Math.max(...v.book.bids.concat(v.book.asks).map((x) => x.usd)) : 1;
     box.replaceChildren(...(rows || []).map((x) => {
@@ -314,7 +350,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     startFeed(engine, window.APEX_SOURCES ? { sources: window.APEX_SOURCES } : {});
     const show = () => render(engine.view(symbol));
     setInterval(show, 500); pick = show; show();
-    setInterval(() => { if (Object.keys(engine.paper.positions).length) engine.save(); }, 10000);
+    setInterval(() => { if (Object.keys(engine.paper.positions).length || Object.keys(engine.scalp.positions).length) engine.save(); }, 10000);
     act = (what) => { if (what === 'reset') engine.reset(); else engine.setAuto(what === 'auto/on'); show(); };
     $('mode').textContent = 'Runs in this browser while the page is open';
   }
