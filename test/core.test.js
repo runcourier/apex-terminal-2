@@ -78,17 +78,31 @@ test('absorption: heavy buying with a falling price reads SHORT, and the reverse
     assert.equal(e.readInside('BTCUSDT', m + 10000).absorb, 0, 'too early in the candle');
   }
 });
-test('burst: a one-sided rush is faded; the scalp takes its target, stop and time limit', () => {
-  const go = () => { const e = fresh(); minutes(e, { c: 90000, v: 1, b: 0.5 }); trade(e, 1, 90000, 10, false); e.tick(); return e; };
-  let e = go(); assert.equal(e.scalp.positions.BTCUSDT.side, -1); assert.equal(e.scalp.positions.BTCUSDT.agent, 'Burst');
+test('scalp: limit order fills only when price trades through, then target, stop and time limit', () => {
+  const order = () => { const e = fresh(); minutes(e, { c: 90000, v: 1, b: 0.5 }); trade(e, 1, 90000, 10, false); e.tick(); return e; };
+  let e = order(); assert.equal(e.scalp.orders.BTCUSDT.side, -1); assert.equal(e.scalp.orders.BTCUSDT.agent, 'Burst');
+  trade(e, 2, 90000, 1, true); assert.equal(e.scalp.positions.BTCUSDT, undefined, 'touching is not a fill');
+  e.scalp.orders.BTCUSDT.t -= SCALP.orderMs + 1; e.sym.BTCUSDT.secs = []; e.tick(); assert.equal(e.scalp.orders.BTCUSDT, undefined, 'expired');
+  const go = () => { const x = order(); trade(x, 2, 90001, 0.001, false); return x; };
+  e = go(); const p = e.scalp.positions.BTCUSDT; assert.equal(p.entry, 90000); assert.ok(Math.abs(p.qty * p.entry - 1000) < 1e-6);
   assert.equal(e.paper.positions.BTCUSDT, undefined, 'slow account untouched');
-  trade(e, 2, 90000 * (1 - SCALP.target) - 1, 0.001, true);
-  assert.equal(e.scalp.journal[0].why, 'take profit'); assert.ok(e.scalp.journal[0].pnl > 0);
+  trade(e, 3, 89000, 0.001, true);
+  let j = e.scalp.journal[0]; assert.equal(j.why, 'take profit'); assert.ok(Math.abs(j.exit - 90000 * (1 - SCALP.target)) < 1e-6, 'no better than the target');
+  assert.ok(Math.abs(j.pnl - (3 - 0.2 - 0.1994)) < 1e-6);
   const s = e.view('BTCUSDT').scalp.stats; assert.ok(Math.abs(s.gross - s.fees - s.closed) < 1e-9); assert.equal(s.wins, 1);
-  e = go(); trade(e, 2, 90000 * (1 + SCALP.stop) + 1, 0.001, true); assert.equal(e.scalp.journal[0].why, 'stop loss');
+  e = go(); trade(e, 3, 90135.5, 0.001, true); j = e.scalp.journal[0]; assert.equal(j.why, 'stop loss'); assert.ok(j.exit > 90135.5, 'slippage');
   e = go(); e.scalp.positions.BTCUSDT.t -= SCALP.maxMs + 1; e.tick(); assert.equal(e.scalp.journal[0].why, 'time up');
   const e2 = new Engine(go().exportState()); e2.setSource(SOURCES[0]); assert.ok(e2.scalp.positions.BTCUSDT);
-  e = go(); e.scalp.positions = {}; e.scalp.day.pnl = -600; e.tick(); assert.equal(e.scalp.positions.BTCUSDT, undefined);
+});
+test('scalp risk: two trades a side, pause after three losses, daily limit', () => {
+  const ready = () => { const e = fresh(); minutes(e, { c: 90000, v: 1, b: 0.5 }); trade(e, 1, 90000, 10, false); return e; };
+  const held = (side) => ({ v: 2, side, entry: 100, qty: 1, last: 100, t: Date.now(), source: 'futures' });
+  let e = ready(); e.scalp.positions = { ETHUSDT: held(-1), SOLUSDT: held(-1) }; e.tick(); assert.equal(e.scalp.orders.BTCUSDT, undefined);
+  e = ready(); e.scalp.positions = { ETHUSDT: held(-1), SOLUSDT: held(1) }; e.tick(); assert.ok(e.scalp.orders.BTCUSDT);
+  e = ready(); for (let i = 0; i < 3; i++) { e.scalp.positions.ETHUSDT = held(1); e.close('ETHUSDT', 99, 'stop loss', e.scalp); }
+  e.tick(); assert.equal(e.scalp.orders.BTCUSDT, undefined); assert.equal(e.scalpBlock('BTCUSDT', Date.now()), 'losses in a row');
+  e.scalp.pauseUntil = 0; e.tick(); assert.ok(e.scalp.orders.BTCUSDT);
+  e = ready(); e.scalp.day.pnl = -600; e.tick(); assert.equal(e.scalp.orders.BTCUSDT, undefined);
 });
 test('support and resistance: touch and turn gives a trade, no turn gives none', () => {
   const m = Math.floor(Date.now() / 60000) * 60000;

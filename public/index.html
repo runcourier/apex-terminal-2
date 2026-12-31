@@ -179,7 +179,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     $('log').replaceChildren(...v.logs.map((x) => el('div', x.kind === 'warn' ? 'warn' : '', `${time(x.t, true)} ${x.text}`)));
     bot(v); draw(); ladder();
   }
-  const WHY = { loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
+  const WHY = { 'losses in a row': '3 nuqsan lagataar, 30 minute ka waqfa', loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
   const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band', 'time up': '15 minute poore, band' };
   const DIR = (n) => (n > 0 ? 'LONG' : n < 0 ? 'SHORT' : '–');
   const pct = (n) => (n >= 0 ? '+' : '−') + Math.abs(n * 100).toFixed(1) + '%';
@@ -188,10 +188,10 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     for (const m of ['scalp', 'slow']) $('m-' + m).setAttribute('aria-pressed', m === mode);
     const sc = mode === 'scalp';
     $('prhead').textContent = sc ? '12 din ka scalping test' : '4 saal ka test';
-    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. Support/Resistance samait 16 tareeqe, har aik 6 target aur stop ke saath:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
+    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. 24 tareeqe, limit aur market order, kai target aur stop ke saath. Data ke do hisse, 6 din har aik:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
     $('prnote').textContent = sc ? 'Koi bhi scalping tareeqa fees poori nahi kar saka. Is bot se paper par bhi nuqsan ki umeed rakhein.' : 'Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.';
     $('proof').replaceChildren(...(sc
-      ? [['Har trade ki kamai', '0.003% se 0.013%', 'is bot ki, fees se pehle'], ['Har trade ki fees', '0.10%', 'lene aur band karne ki'], ['Jeet', '39% se 44%', 'target 0.3%, stop 0.15%'], ['Fees ke baad paas', '0 / 96', 'tareeqe aur target mila kar']]
+      ? [['Limit order se', '−0.07% se −0.08%', 'har trade par, fees ke baad'], ['Market order se', '−0.11% se −0.12%', 'har trade par, pehle wala tareeqa'], ['Jeet', '31% se 34%', 'target 0.3%, stop 0.15%'], ['Dono hisson mein paas', '0 / 168', 'tareeqe aur target mila kar']]
       : [['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']]
     ).map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
   }
@@ -220,7 +220,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     if (scalp) $('sigs').replaceChildren(...v.scalp.signals.map((x) => {
       const d = el('div', 'sig'), q = x.inside, go = q ? q.absorb || q.fade || q.level : 0;
       const buy = q ? Math.round((q.ratio + 1) * 50) : 0;
-      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal` : 'signal ka intezar';
+      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.order ? `${DIR(x.order.side)} order laga hai, ${money(x.order.price)}` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal${v.scalp.signals.filter((y) => (y.side || (y.order && y.order.side)) === go).length >= 2 ? ", had poori" : ""}` : 'signal ka intezar';
       d.append(el('b', '', x.symbol.replace('USDT', '')), el('b', x.side ? tone(x.side) : 'dim', what), el('b', x.side ? tone(x.pnl) : 'dim', x.side ? usd(x.pnl) : ''),
         el('span', 'dim', q ? `Is candle mein khareedar ${buy}%, farokht ${100 - buy}%, volume ${q.pace.toFixed(1)}x, price ${q.change >= 0 ? '+' : '−'}${Math.abs(q.change * 100).toFixed(2)}%` : 'candles load ho rahi hain'));
       return d;
@@ -255,8 +255,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       row('Absorption agent', i ? (i.absorb ? DIR(i.absorb) : 'intezar') : '…', i && i.absorb ? tone(i.absorb) : 'dim', i ? `Bara zor lage lekin price na hile to ulti taraf trade. Abhi khareedar ${Math.round((i.ratio + 1) * 50)}%, volume ${i.pace.toFixed(1)}x` : 'load ho raha hai', 0),
       row('Burst agent', i ? (i.fade ? DIR(i.fade) : 'intezar') : '…', i && i.fade ? tone(i.fade) : 'dim', i ? `10 second mein achanak rush aaye to ulti taraf trade. Abhi rush ${i.burst.toFixed(1)}x, chahiye 5x` : 'load ho raha hai', 1),
       row('Support/Resistance agent', i ? (i.level ? DIR(i.level) : 'intezar') : '…', i && i.level ? tone(i.level) : 'dim', i && i.support ? `Level ko choo kar price palte to trade. Support ${money(i.support)}, resistance ${money(i.resist)} (pichla 1 ghanta)` : 'load ho raha hai', 1),
-      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar', 1),
-      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi, din ka nuqsan 5% par ruk jata hai', 1));
+      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar. Limit order se dakhla, fees 0.02%. Stop par fees 0.05% aur thora slippage', 1),
+      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi. Aik taraf zyada se zyada 2 trades, 3 lagataar nuqsan par 30 minute waqfa, din mein 5% nuqsan par band', 1));
     else $('traders').replaceChildren(
       row('Trend agent', ...vote(q && q.trend), q ? `10 din ka average 30 din wale se ${pct(q.gap)} par hai` : 'load ho raha hai', 0),
       row('Momentum agent', ...vote(q && q.momentum), q ? `Price 30 din pehle se ${pct(q.change)}` : 'load ho raha hai', 1),

@@ -17,7 +17,11 @@
     slowMs: 4 * 3600e3, emaFast: 60, emaSlow: 180, momentum: 180, breakout: 120, // 4-hour candles: 10, 30, 30 and 20 days
   };
   // Scalping: 10% of balance a trade, target 0.3%, stop 0.15%, out after 15 minutes. Same rule as the 12-day test.
-  const SCALP = { share: 0.1, target: 0.003, stop: 0.0015, maxMs: 15 * 60e3 };
+  // Enters with a resting limit order (0.02% fee) that only fills when the price trades through it. Stops pay 0.05% plus slippage.
+  const SCALP = {
+    share: 0.1, target: 0.003, stop: 0.0015, maxMs: 15 * 60e3, maker: 0.0002, slip: 0.0001, orderMs: 30e3,
+    sameSide: 2, lossesInRow: 3, pauseMs: 30 * 60e3,
+  };
   const today = (t) => new Date(t).toDateString();
   function account(s) {
     s = s && typeof s === 'object' ? s : {};
@@ -25,6 +29,7 @@
     return {
       balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance, positions: s.positions || {}, journal: j,
       wins: s.wins ?? j.filter((x) => x.pnl > 0).length, losses: s.losses ?? j.filter((x) => x.pnl <= 0).length, fees: s.fees || 0,
+      orders: {}, streak: s.streak || 0, pauseUntil: s.pauseUntil || 0,
       day: s.day || { key, pnl: j.reduce((t, x) => (today(x.t) === key ? t + x.pnl : t), 0) },
     };
   }
@@ -88,6 +93,7 @@
         const p = this.paper.positions[x];
         if (p && !p.v) this.close(x, p.last, 'bot updated');
         else if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
+        delete this.scalp.orders[x];
         const q = this.scalp.positions[x];
         if (q && q.source !== src.id) this.close(x, q.last, 'feed changed', this.scalp);
       }
@@ -144,12 +150,14 @@
       let b = s.secs[s.secs.length - 1];
       if (!b || b.t < sec) { b = { t: sec, v: 0, d: 0 }; s.secs.push(b); if (s.secs.length > 20) s.secs.shift(); }
       b.v += qty; b.d += d.m ? -qty : qty;
+      const o = this.scalp.orders[symbol];
+      if (o && o.side * (price - o.price) < 0) { delete this.scalp.orders[symbol]; this.open(symbol, o.side, this.scalp, o.agent, o.price); }
       const q = this.scalp.positions[symbol];
       if (q && q.source === this.source) {
         q.last = price;
         const move = q.side * (price / q.entry - 1);
-        if (move <= -SCALP.stop) this.close(symbol, price, 'stop loss', this.scalp);
-        else if (move >= SCALP.target) this.close(symbol, price, 'take profit', this.scalp);
+        if (move <= -SCALP.stop) this.close(symbol, price * (1 - q.side * SCALP.slip), 'stop loss', this.scalp);
+        else if (move > SCALP.target) this.close(symbol, q.entry * (1 + q.side * SCALP.target), 'take profit', this.scalp, SCALP.maker);
       }
     }
     onDepth(symbol, bids, asks) {
@@ -235,6 +243,7 @@
       const s = this.sym[symbol];
       if (this.status !== 'live' || now - s.tradeAt > 15e3) return 'no fresh data';
       if (!s.inside) return 'loading';
+      if (now < this.scalp.pauseUntil) return 'losses in a row';
       if (this.dayPnl(this.scalp, now) < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
       return null;
     }
@@ -256,10 +265,13 @@
         const s = this.sym[x];
         s.inside = this.readInside(x, now);
         const no = this.scalpBlock(x, now), q = this.scalp.positions[x];
-        if (q && no !== 'no fresh data' && now - q.t > SCALP.maxMs) this.close(x, s.price, 'time up', this.scalp);
-        else if (!q && !no && this.paper.auto) {
+        if (q && no !== 'no fresh data' && now - q.t > SCALP.maxMs) this.close(x, s.price * (1 - q.side * SCALP.slip), 'time up', this.scalp);
+        const o = this.scalp.orders[x];
+        if (o && (no || !this.paper.auto || now - o.t > SCALP.orderMs)) delete this.scalp.orders[x];
+        else if (!q && !o && !no && this.paper.auto) {
           const i = s.inside, go = i.absorb || i.fade || i.level;
-          if (go) this.open(x, go, this.scalp, i.absorb ? 'Absorption' : i.fade ? 'Burst' : 'Support/Resistance');
+          const same = [...Object.values(this.scalp.positions), ...Object.values(this.scalp.orders)].filter((p) => p.side === go).length;
+          if (go && same < SCALP.sameSide) this.scalp.orders[x] = { side: go, price: s.price, t: now, agent: i.absorb ? 'Absorption' : i.fade ? 'Burst' : 'Support/Resistance' };
         }
       }
       for (const x of SYMBOLS) {
@@ -271,23 +283,26 @@
       }
     }
     equity(a) { return Object.values(a.positions).reduce((t, p) => t + this.pnl(p, p.last), a.balance); }
-    open(symbol, side, a, agent) {
+    open(symbol, side, a, agent, at) {
       a = a || this.paper;
-      const price = this.sym[symbol].price, notional = this.equity(a) * (a === this.scalp ? SCALP.share : CFG.share); // all coins together never pass the balance
+      const price = at || this.sym[symbol].price, notional = this.equity(a) * (a === this.scalp ? SCALP.share : CFG.share); // all coins together never pass the balance
       if (!(notional > 0)) return;
-      a.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, agent };
+      a.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, agent, feeIn: at ? SCALP.maker : CFG.fee };
       this.log(`${a === this.scalp ? 'Scalp' : 'Slow'} ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened${agent ? ', ' + agent : ''}`, side > 0 ? 'buy' : 'sell');
       this.save();
     }
-    pnl(p, price) { return p.side * (price - p.entry) * p.qty - (p.entry + price) * p.qty * CFG.fee; }
-    close(symbol, price, why, a) {
+    fees(p, price, out) { return (p.entry * (p.feeIn ?? CFG.fee) + price * (out ?? CFG.fee)) * p.qty; }
+    pnl(p, price, out) { return p.side * (price - p.entry) * p.qty - this.fees(p, price, out); }
+    close(symbol, price, why, a, out) {
       a = a || this.paper;
       const p = a.positions[symbol], now = Date.now();
       if (!p) return;
       delete a.positions[symbol];
-      const pnl = this.pnl(p, price);
+      const pnl = this.pnl(p, price, out);
       a.balance += pnl;
-      a.fees += (p.entry + price) * p.qty * CFG.fee;
+      a.fees += this.fees(p, price, out);
+      a.streak = pnl > 0 ? 0 : a.streak + 1;
+      if (a === this.scalp && a.streak >= SCALP.lossesInRow) { a.streak = 0; a.pauseUntil = now + SCALP.pauseMs; }
       if (pnl > 0) a.wins++; else a.losses++;
       a.day = { key: today(now), pnl: this.dayPnl(a, now) + pnl };
       a.journal.unshift({ t: now, symbol, side: p.side, entry: p.entry, exit: price, pnl, why, secs: Math.round((now - p.t) / 1000), agent: p.agent });
@@ -342,8 +357,8 @@
           positions: this.positions(this.paper),
         },
         scalp: {
-          stats: this.stats(now, this.scalp), positions: this.positions(this.scalp), journal: this.scalp.journal.slice(0, 30), rule: SCALP,
-          signals: SYMBOLS.map((x) => { const p = this.scalp.positions[x]; return { symbol: x, inside: this.sym[x].inside, block: this.scalpBlock(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 }; }),
+          stats: this.stats(now, this.scalp), positions: this.positions(this.scalp), journal: this.scalp.journal.slice(0, 30), pauseUntil: this.scalp.pauseUntil,
+          signals: SYMBOLS.map((x) => { const p = this.scalp.positions[x]; return { symbol: x, order: this.scalp.orders[x] || null, inside: this.sym[x].inside, block: this.scalpBlock(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 }; }),
         },
         logs: this.logs.slice(0, 20),
       };

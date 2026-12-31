@@ -9,3 +9,9 @@ Settings: `PORT`, `APEX_PIN` (needed to use the buttons from another device), `D
 `render.yaml` is for hosting on Render. The free plan has no permanent disk, so paper trades there are lost on a restart.
 
 Paper trading only. No exchange account, no API keys, no orders.
+
+## Scalping bot (paper only)
+
+Reads the forming candle every second. Enters with a limit order (0.02% fee) that fills only when price trades through it. Target 0.3%, stop 0.15% (0.05% fee plus 0.01% slippage), 15 minute limit. At most two trades on one side, a 30 minute pause after three losses in a row, and no new entries after a 5% daily loss.
+
+Test on 12 days of real one-second data (BTC, ETH, SOL): it still loses about 0.07% to 0.08% a trade after fees, against 0.11% to 0.12% with market orders. No rule tested made money in both halves. Do not use it with real money.

@@ -131,7 +131,11 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     slowMs: 4 * 3600e3, emaFast: 60, emaSlow: 180, momentum: 180, breakout: 120, // 4-hour candles: 10, 30, 30 and 20 days
   };
   // Scalping: 10% of balance a trade, target 0.3%, stop 0.15%, out after 15 minutes. Same rule as the 12-day test.
-  const SCALP = { share: 0.1, target: 0.003, stop: 0.0015, maxMs: 15 * 60e3 };
+  // Enters with a resting limit order (0.02% fee) that only fills when the price trades through it. Stops pay 0.05% plus slippage.
+  const SCALP = {
+    share: 0.1, target: 0.003, stop: 0.0015, maxMs: 15 * 60e3, maker: 0.0002, slip: 0.0001, orderMs: 30e3,
+    sameSide: 2, lossesInRow: 3, pauseMs: 30 * 60e3,
+  };
   const today = (t) => new Date(t).toDateString();
   function account(s) {
     s = s && typeof s === 'object' ? s : {};
@@ -139,6 +143,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     return {
       balance: Number.isFinite(s.balance) ? s.balance : CFG.startBalance, positions: s.positions || {}, journal: j,
       wins: s.wins ?? j.filter((x) => x.pnl > 0).length, losses: s.losses ?? j.filter((x) => x.pnl <= 0).length, fees: s.fees || 0,
+      orders: {}, streak: s.streak || 0, pauseUntil: s.pauseUntil || 0,
       day: s.day || { key, pnl: j.reduce((t, x) => (today(x.t) === key ? t + x.pnl : t), 0) },
     };
   }
@@ -202,6 +207,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         const p = this.paper.positions[x];
         if (p && !p.v) this.close(x, p.last, 'bot updated');
         else if (p && p.source !== src.id) this.close(x, p.last, 'feed changed');
+        delete this.scalp.orders[x];
         const q = this.scalp.positions[x];
         if (q && q.source !== src.id) this.close(x, q.last, 'feed changed', this.scalp);
       }
@@ -258,12 +264,14 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       let b = s.secs[s.secs.length - 1];
       if (!b || b.t < sec) { b = { t: sec, v: 0, d: 0 }; s.secs.push(b); if (s.secs.length > 20) s.secs.shift(); }
       b.v += qty; b.d += d.m ? -qty : qty;
+      const o = this.scalp.orders[symbol];
+      if (o && o.side * (price - o.price) < 0) { delete this.scalp.orders[symbol]; this.open(symbol, o.side, this.scalp, o.agent, o.price); }
       const q = this.scalp.positions[symbol];
       if (q && q.source === this.source) {
         q.last = price;
         const move = q.side * (price / q.entry - 1);
-        if (move <= -SCALP.stop) this.close(symbol, price, 'stop loss', this.scalp);
-        else if (move >= SCALP.target) this.close(symbol, price, 'take profit', this.scalp);
+        if (move <= -SCALP.stop) this.close(symbol, price * (1 - q.side * SCALP.slip), 'stop loss', this.scalp);
+        else if (move > SCALP.target) this.close(symbol, q.entry * (1 + q.side * SCALP.target), 'take profit', this.scalp, SCALP.maker);
       }
     }
     onDepth(symbol, bids, asks) {
@@ -349,6 +357,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       const s = this.sym[symbol];
       if (this.status !== 'live' || now - s.tradeAt > 15e3) return 'no fresh data';
       if (!s.inside) return 'loading';
+      if (now < this.scalp.pauseUntil) return 'losses in a row';
       if (this.dayPnl(this.scalp, now) < -CFG.dayLossPct * CFG.startBalance) return 'daily loss limit';
       return null;
     }
@@ -370,10 +379,13 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
         const s = this.sym[x];
         s.inside = this.readInside(x, now);
         const no = this.scalpBlock(x, now), q = this.scalp.positions[x];
-        if (q && no !== 'no fresh data' && now - q.t > SCALP.maxMs) this.close(x, s.price, 'time up', this.scalp);
-        else if (!q && !no && this.paper.auto) {
+        if (q && no !== 'no fresh data' && now - q.t > SCALP.maxMs) this.close(x, s.price * (1 - q.side * SCALP.slip), 'time up', this.scalp);
+        const o = this.scalp.orders[x];
+        if (o && (no || !this.paper.auto || now - o.t > SCALP.orderMs)) delete this.scalp.orders[x];
+        else if (!q && !o && !no && this.paper.auto) {
           const i = s.inside, go = i.absorb || i.fade || i.level;
-          if (go) this.open(x, go, this.scalp, i.absorb ? 'Absorption' : i.fade ? 'Burst' : 'Support/Resistance');
+          const same = [...Object.values(this.scalp.positions), ...Object.values(this.scalp.orders)].filter((p) => p.side === go).length;
+          if (go && same < SCALP.sameSide) this.scalp.orders[x] = { side: go, price: s.price, t: now, agent: i.absorb ? 'Absorption' : i.fade ? 'Burst' : 'Support/Resistance' };
         }
       }
       for (const x of SYMBOLS) {
@@ -385,23 +397,26 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       }
     }
     equity(a) { return Object.values(a.positions).reduce((t, p) => t + this.pnl(p, p.last), a.balance); }
-    open(symbol, side, a, agent) {
+    open(symbol, side, a, agent, at) {
       a = a || this.paper;
-      const price = this.sym[symbol].price, notional = this.equity(a) * (a === this.scalp ? SCALP.share : CFG.share); // all coins together never pass the balance
+      const price = at || this.sym[symbol].price, notional = this.equity(a) * (a === this.scalp ? SCALP.share : CFG.share); // all coins together never pass the balance
       if (!(notional > 0)) return;
-      a.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, agent };
+      a.positions[symbol] = { v: 2, side, entry: price, qty: notional / price, t: Date.now(), last: price, source: this.source, agent, feeIn: at ? SCALP.maker : CFG.fee };
       this.log(`${a === this.scalp ? 'Scalp' : 'Slow'} ${side > 0 ? 'LONG' : 'SHORT'} ${symbol} opened${agent ? ', ' + agent : ''}`, side > 0 ? 'buy' : 'sell');
       this.save();
     }
-    pnl(p, price) { return p.side * (price - p.entry) * p.qty - (p.entry + price) * p.qty * CFG.fee; }
-    close(symbol, price, why, a) {
+    fees(p, price, out) { return (p.entry * (p.feeIn ?? CFG.fee) + price * (out ?? CFG.fee)) * p.qty; }
+    pnl(p, price, out) { return p.side * (price - p.entry) * p.qty - this.fees(p, price, out); }
+    close(symbol, price, why, a, out) {
       a = a || this.paper;
       const p = a.positions[symbol], now = Date.now();
       if (!p) return;
       delete a.positions[symbol];
-      const pnl = this.pnl(p, price);
+      const pnl = this.pnl(p, price, out);
       a.balance += pnl;
-      a.fees += (p.entry + price) * p.qty * CFG.fee;
+      a.fees += this.fees(p, price, out);
+      a.streak = pnl > 0 ? 0 : a.streak + 1;
+      if (a === this.scalp && a.streak >= SCALP.lossesInRow) { a.streak = 0; a.pauseUntil = now + SCALP.pauseMs; }
       if (pnl > 0) a.wins++; else a.losses++;
       a.day = { key: today(now), pnl: this.dayPnl(a, now) + pnl };
       a.journal.unshift({ t: now, symbol, side: p.side, entry: p.entry, exit: price, pnl, why, secs: Math.round((now - p.t) / 1000), agent: p.agent });
@@ -456,8 +471,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
           positions: this.positions(this.paper),
         },
         scalp: {
-          stats: this.stats(now, this.scalp), positions: this.positions(this.scalp), journal: this.scalp.journal.slice(0, 30), rule: SCALP,
-          signals: SYMBOLS.map((x) => { const p = this.scalp.positions[x]; return { symbol: x, inside: this.sym[x].inside, block: this.scalpBlock(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 }; }),
+          stats: this.stats(now, this.scalp), positions: this.positions(this.scalp), journal: this.scalp.journal.slice(0, 30), pauseUntil: this.scalp.pauseUntil,
+          signals: SYMBOLS.map((x) => { const p = this.scalp.positions[x]; return { symbol: x, order: this.scalp.orders[x] || null, inside: this.sym[x].inside, block: this.scalpBlock(x, now), side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 }; }),
         },
         logs: this.logs.slice(0, 20),
       };
@@ -658,7 +673,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     $('log').replaceChildren(...v.logs.map((x) => el('div', x.kind === 'warn' ? 'warn' : '', `${time(x.t, true)} ${x.text}`)));
     bot(v); draw(); ladder();
   }
-  const WHY = { loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
+  const WHY = { 'losses in a row': '3 nuqsan lagataar, 30 minute ka waqfa', loading: 'purani candles load ho rahi hain', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, nayi trade nahi' };
   const CLOSED = { 'agents changed': 'agents ka faisla badla', 'bot updated': 'naya bot lagne par band', 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band', 'time up': '15 minute poore, band' };
   const DIR = (n) => (n > 0 ? 'LONG' : n < 0 ? 'SHORT' : '–');
   const pct = (n) => (n >= 0 ? '+' : '−') + Math.abs(n * 100).toFixed(1) + '%';
@@ -667,10 +682,10 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     for (const m of ['scalp', 'slow']) $('m-' + m).setAttribute('aria-pressed', m === mode);
     const sc = mode === 'scalp';
     $('prhead').textContent = sc ? '12 din ka scalping test' : '4 saal ka test';
-    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. Support/Resistance samait 16 tareeqe, har aik 6 target aur stop ke saath:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
+    $('prtext').textContent = sc ? 'Candle ke andar ki 1 second wali asli data par BTC, ETH aur SOL. 24 tareeqe, limit aur market order, kai target aur stop ke saath. Data ke do hisse, 6 din har aik:' : 'Isi tareeqe ko 2023 se 2026 ki asli Binance data par chalaya gaya, fees kaat kar:';
     $('prnote').textContent = sc ? 'Koi bhi scalping tareeqa fees poori nahi kar saka. Is bot se paper par bhi nuqsan ki umeed rakhein.' : 'Ye purani data ka hisab hai, aage ki guarantee nahi. Har 30 din ke arsay mein se taqreeban aadhe nuqsan mein rahe.';
     $('proof').replaceChildren(...(sc
-      ? [['Har trade ki kamai', '0.003% se 0.013%', 'is bot ki, fees se pehle'], ['Har trade ki fees', '0.10%', 'lene aur band karne ki'], ['Jeet', '39% se 44%', 'target 0.3%, stop 0.15%'], ['Fees ke baad paas', '0 / 96', 'tareeqe aur target mila kar']]
+      ? [['Limit order se', '−0.07% se −0.08%', 'har trade par, fees ke baad'], ['Market order se', '−0.11% se −0.12%', 'har trade par, pehle wala tareeqa'], ['Jeet', '31% se 34%', 'target 0.3%, stop 0.15%'], ['Dono hisson mein paas', '0 / 168', 'tareeqe aur target mila kar']]
       : [['4 saal, bot', '+249%', 'taqreeban 37% saalana'], ['4 saal, sirf hold', '+226%', 'paanch coins khareed kar rakhna'], ['Sab se bara nuqsan', '−49%', 'hold mein −71%'], ['Trades', '3 har hafte', '5 coins mila kar']]
     ).map(([a, n, c]) => { const d = el('div', 'tile'); d.append(el('span', 'dim', a), el('b', '', n), el('span', 'dim', c)); return d; }));
   }
@@ -699,7 +714,7 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
     if (scalp) $('sigs').replaceChildren(...v.scalp.signals.map((x) => {
       const d = el('div', 'sig'), q = x.inside, go = q ? q.absorb || q.fade || q.level : 0;
       const buy = q ? Math.round((q.ratio + 1) * 50) : 0;
-      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal` : 'signal ka intezar';
+      const what = x.side ? `${DIR(x.side)} chal rahi hai` : x.order ? `${DIR(x.order.side)} order laga hai, ${money(x.order.price)}` : x.block ? WHY[x.block] || x.block : go ? `${DIR(go)} signal${v.scalp.signals.filter((y) => (y.side || (y.order && y.order.side)) === go).length >= 2 ? ", had poori" : ""}` : 'signal ka intezar';
       d.append(el('b', '', x.symbol.replace('USDT', '')), el('b', x.side ? tone(x.side) : 'dim', what), el('b', x.side ? tone(x.pnl) : 'dim', x.side ? usd(x.pnl) : ''),
         el('span', 'dim', q ? `Is candle mein khareedar ${buy}%, farokht ${100 - buy}%, volume ${q.pace.toFixed(1)}x, price ${q.change >= 0 ? '+' : '−'}${Math.abs(q.change * 100).toFixed(2)}%` : 'candles load ho rahi hain'));
       return d;
@@ -734,8 +749,8 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       row('Absorption agent', i ? (i.absorb ? DIR(i.absorb) : 'intezar') : '…', i && i.absorb ? tone(i.absorb) : 'dim', i ? `Bara zor lage lekin price na hile to ulti taraf trade. Abhi khareedar ${Math.round((i.ratio + 1) * 50)}%, volume ${i.pace.toFixed(1)}x` : 'load ho raha hai', 0),
       row('Burst agent', i ? (i.fade ? DIR(i.fade) : 'intezar') : '…', i && i.fade ? tone(i.fade) : 'dim', i ? `10 second mein achanak rush aaye to ulti taraf trade. Abhi rush ${i.burst.toFixed(1)}x, chahiye 5x` : 'load ho raha hai', 1),
       row('Support/Resistance agent', i ? (i.level ? DIR(i.level) : 'intezar') : '…', i && i.level ? tone(i.level) : 'dim', i && i.support ? `Level ko choo kar price palte to trade. Support ${money(i.support)}, resistance ${money(i.resist)} (pichla 1 ghanta)` : 'load ho raha hai', 1),
-      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar', 1),
-      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi, din ka nuqsan 5% par ruk jata hai', 1));
+      row('Exit agent', 'Target 0.3%', 'dim', 'Stop 0.15% par, ya 15 minute baad bahar. Limit order se dakhla, fees 0.02%. Stop par fees 0.05% aur thora slippage', 1),
+      row('Risk agent', sx.block ? 'Roka hua' : 'OK', sx.block ? 'down' : 'up', sx.block ? WHY[sx.block] || sx.block : 'Har trade 10% raqam, udhaar (leverage) nahi. Aik taraf zyada se zyada 2 trades, 3 lagataar nuqsan par 30 minute waqfa, din mein 5% nuqsan par band', 1));
     else $('traders').replaceChildren(
       row('Trend agent', ...vote(q && q.trend), q ? `10 din ka average 30 din wale se ${pct(q.gap)} par hai` : 'load ho raha hai', 0),
       row('Momentum agent', ...vote(q && q.momentum), q ? `Price 30 din pehle se ${pct(q.change)}` : 'load ho raha hai', 1),
