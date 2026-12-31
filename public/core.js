@@ -40,6 +40,7 @@
       this.status = 'connecting';
       this.lastMsg = 0;
       this.logs = [];
+      this.trades = 0; // market trades read since start: proof that the feed moves
       this.sym = {};
       for (const x of SYMBOLS) this.sym[x] = this.blank();
     }
@@ -84,6 +85,7 @@
       s.lastId = d.a;
       const price = +d.p, qty = +d.q, usd = price * qty;
       if (!(price > 0) || !(qty > 0)) return;
+      this.trades++;
       s.price = price;
       s.tradeAt = Date.now();
       if (!s.step) s.step = niceStep(price * 0.0001);
@@ -231,6 +233,23 @@
       this.save();
     }
 
+    stats(now) {
+      const j = this.paper.journal, today = new Date(now).toDateString();
+      const open = Object.values(this.paper.positions).reduce((t, p) => t + this.pnl(p, p.last), 0);
+      const closed = this.paper.balance - CFG.startBalance;
+      return {
+        start: CFG.startBalance, open, closed, total: closed + open,
+        today: j.reduce((t, x) => (new Date(x.t).toDateString() === today ? t + x.pnl : t), 0),
+        wins: j.filter((x) => x.pnl > 0).length, losses: j.filter((x) => x.pnl <= 0).length,
+      };
+    }
+    signals(now) {
+      return SYMBOLS.map((x) => {
+        const sc = this.score(x, now), p = this.paper.positions[x];
+        return { symbol: x, total: sc && sc.total, block: sc && sc.block, side: p ? p.side : 0, pnl: p ? this.pnl(p, p.last) : 0 };
+      });
+    }
+
     view(symbol) {
       if (!SYMBOLS.includes(symbol)) symbol = SYMBOLS[0];
       const s = this.sym[symbol], now = Date.now();
@@ -247,6 +266,7 @@
       for (const x of SYMBOLS) prices[x] = this.sym[x].price;
       return {
         symbol, now, status: this.status, source: this.source, sourceName: this.sourceName || '', age: this.lastMsg ? now - this.lastMsg : null,
+        trades: this.trades, stats: this.stats(now), signals: this.signals(now),
         price: s.price, prices, step: s.step, poc, pocMinutes: s.cells.size, candles: s.candles.slice(-CFG.show),
         cells: Object.fromEntries(keepT.map((t) => [t, cells[t]])),
         book: s.book, depthError: s.depthError, whales: s.whales.slice(0, 12), score: this.score(symbol, now), enter: CFG.enter,
@@ -307,7 +327,7 @@
       fails = had ? 0 : fails + 1;
       const from = sources[i].name;
       if (bad.every(Boolean)) bad = sources.map(() => false);
-      if (!had) i = (i + 1) % sources.length;
+      if (!had) do { i = (i + 1) % sources.length; } while (bad[i]);
       engine.setStatus('offline');
       engine.log(`${from}: ${reason}. Trying ${sources[i].name}.`, 'warn');
       clearTimeout(retry);

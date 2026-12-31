@@ -48,10 +48,29 @@ canvas{display:block;width:100%;height:320px;touch-action:pan-y}
 .item{margin-bottom:6px}.up{color:#34d399}.down{color:#f87171}
 .list{max-height:240px;overflow-y:auto;font-size:13px;display:grid;gap:5px;align-content:start}
 .warn{color:#fbbf24}
+#bot{margin-bottom:12px;border-color:#334155}
+#botline{font-size:20px;font-weight:700;margin:0}#botline::before{content:"";display:inline-block;width:13px;height:13px;border-radius:50%;background:#f59e0b;margin-inline-end:9px}
+#bot.live #botline::before{background:var(--buy);animation:beat 1.2s infinite}#bot.offline #botline::before{background:var(--sell)}
+@keyframes beat{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){#bot.live #botline::before{animation:none}}
+.nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 0}
+@media(min-width:700px){.nums{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.nums b{font-size:21px}.pretend{background:#422006;color:#fde68a;border-radius:6px;padding:2px 8px;font-size:13px}
+.sig{display:grid;grid-template-columns:44px minmax(0,1fr) 40px;gap:4px 10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.sig .meter{margin:0}.sig b:last-of-type{text-align:end}.sig span{grid-column:2/-1;font-size:13px}
 footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
 </style>
 </head>
 <body>
+<section id="bot">
+  <div class="row"><p id="botline" role="status">Bot connect ho raha hai…</p><span class="pretend">Paper trading, asli paisa nahi</span></div>
+  <div id="botnote" class="small dim"></div>
+  <div class="nums" id="nums"></div>
+  <h2>Har coin ka signal</h2>
+  <div id="sigs"></div>
+  <h2 style="margin-top:14px">Bot ki trades</h2>
+  <div id="recent" class="list"></div>
+</section>
 <header>
   <div><h1>APEX NEURAL <span>// order flow</span></h1><div class="small"><span id="dot"></span><span id="status" role="status">Connecting…</span></div></div>
   <div id="tabs" role="group" aria-label="Coin"></div>
@@ -172,7 +191,48 @@ footer{margin-top:12px;color:var(--dim);font-size:13px;max-width:90ch}
       d.append(el('span', 'dim', `${new Date(x.t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${time(x.t)} `), el('span', '', `${x.side > 0 ? 'LONG' : 'SHORT'} ${x.symbol} `), el('b', tone(x.pnl), usd(x.pnl)), el('span', 'dim', `, ${x.why}${learned ? '. Weights: ' + learned : ''}`)); return d;
     }) : [el('div', 'dim', 'No closed paper trades yet.')]));
     $('log').replaceChildren(...v.logs.map((x) => el('div', x.kind === 'warn' ? 'warn' : '', `${time(x.t, true)} ${x.text}`)));
-    draw(); ladder();
+    bot(v); draw(); ladder();
+  }
+  const WHY = { 'cooling down': 'abhi trade band hui, thora intezar', 'no fresh data': 'taza data ka intezar', 'candles are late': 'candle ka intezar', 'daily loss limit': 'aaj ki loss limit poori, kal tak band' };
+  const CLOSED = { 'take profit': 'target par band', 'stop loss': 'stop loss par band', 'feed changed': 'data badalne par band' };
+  function bot(v) {
+    const s = v.stats, n = v.paper.positions.length, on = v.paper.auto, live = v.status === 'live';
+    $('bot').className = live && on ? 'live' : v.status === 'offline' ? 'offline' : '';
+    let line = 'Bot connect ho raha hai…';
+    if (v.status === 'offline') line = 'Bot ruka hua hai: Binance se connection nahi';
+    else if (v.status === 'stale') line = 'Bot ruka hua hai: data nahi aa raha';
+    else if (live && !on) line = 'Bot pause hai: nayi trade nahi lega';
+    else if (live) line = n ? `Bot LIVE hai, ${n} trade chal rahi ${n > 1 ? 'hain' : 'hai'}` : 'Bot LIVE hai, signal dhoond raha hai';
+    $('botline').textContent = line;
+    $('botnote').textContent = live ? `Ab tak ${v.trades.toLocaleString('en-US')} market trades parhi hain. Har second 5 coins check ho rahe hain.` : (v.logs[0] ? v.logs[0].text : '');
+    const box = (name, val, note, cls) => { const d = el('div', 'tile'); d.append(el('span', 'dim', name), el('b', cls || '', val), el('span', 'dim', note)); return d; };
+    const done = s.wins + s.losses;
+    $('nums').replaceChildren(
+      box('Kul profit', usd(s.total), `$${s.start.toLocaleString('en-US')} se shuru`, tone(s.total)),
+      box('Khuli trades', usd(s.open), `${n} chal rahi, fees shamil`, tone(s.open)),
+      box('Aaj band hui', usd(s.today), 'fees kaat kar', tone(s.today)),
+      box('Jeet / haar', `${s.wins} / ${s.losses}`, done ? `${Math.round(s.wins / done * 100)}% jeet` : 'abhi koi band nahi hui'));
+    $('sigs').replaceChildren(...v.signals.map((x) => {
+      const d = el('div', 'sig'), m = el('div', 'meter'), i = el('i'), t = x.total || 0, dir = t >= 0 ? 'LONG' : 'SHORT';
+      i.style.cssText = `width:${Math.abs(t) / 2}%;left:${t >= 0 ? 50 : 50 + t / 2}%;background:var(--${t >= 0 ? 'buy' : 'sell'})`;
+      m.append(i);
+      let text = `Intezar: ${dir} ke liye ${v.enter} chahiye, abhi ${Math.abs(t).toFixed(0)}`;
+      if (x.side) text = `${x.side > 0 ? 'LONG' : 'SHORT'} trade chal rahi hai, ${usd(x.pnl)}`;
+      else if (x.total === null) text = 'data load ho raha hai';
+      else if (x.block) text = WHY[x.block] || x.block;
+      else if (Math.abs(t) >= v.enter) text = on ? `${dir} signal mila, trade le raha hai` : `${dir} signal hai, lekin bot pause hai`;
+      d.append(el('b', '', x.symbol.replace('USDT', '')), m, el('b', tone(t), x.total === null ? '–' : sign(t, 0)), el('span', x.side ? tone(x.pnl) : 'dim', text));
+      return d;
+    }));
+    const rows = v.paper.positions.map((p) => ['Khuli', p.side, p.symbol, p.pnl, `${money(p.entry)} par li, abhi ${money(p.last)}`])
+      .concat(v.paper.journal.slice(0, 8).map((j) => [time(j.t), j.side, j.symbol, j.pnl, CLOSED[j.why] || j.why]));
+    $('recent').replaceChildren(...(rows.length ? rows.map(([a, side, sym, pnl, note]) => {
+      const d = el('div', 'item'), r = el('div', 'row');
+      d.style.margin = 0;
+      r.append(el('span', '', `${a}: ${side > 0 ? 'LONG' : 'SHORT'} ${sym.replace('USDT', '')}`), el('b', tone(pnl), usd(pnl)));
+      d.append(r, el('div', 'dim', note));
+      return d;
+    }) : [el('div', 'dim', 'Abhi koi trade nahi li. Signal milte hi yahan nazar aayegi.')]));
   }
   function walls(box, rows, side, v) {
     const max = v.book ? Math.max(...v.book.bids.concat(v.book.asks).map((x) => x.usd)) : 1;

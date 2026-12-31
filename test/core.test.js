@@ -38,3 +38,10 @@ test('book walls and imbalance', () => {
   const e = fresh(); e.onDepth('BTCUSDT', [['90000', '1'], ['89980', '9']], [['90001', '1'], ['90021', '1']]);
   const b = e.sym.BTCUSDT.book; assert.equal(b.bids[0].price, 89980); assert.ok(b.imbalance > 0.5);
 });
+test('stats: total is closed plus open, wins and losses counted', () => {
+  const e = fresh(); candles(e, 1); trade(e, 1, 90600, 1, false); e.tick();
+  trade(e, 2, e.paper.positions.BTCUSDT.tp + 1, 0.1, false);
+  const s = e.view('BTCUSDT').stats;
+  assert.equal(s.wins, 1); assert.equal(s.losses, 0); assert.ok(s.total > 0); assert.equal(s.total, s.closed);
+  assert.ok(Math.abs(s.today - s.closed) < 1e-6); assert.equal(e.view('BTCUSDT').signals.length, 5);
+});
